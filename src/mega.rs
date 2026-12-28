@@ -582,7 +582,7 @@ fn upload_error(code: i64) -> RemoteError {
 }
 
 fn net_error(e: reqwest::Error) -> RemoteError {
-    RemoteError::Transient(format!("network error: {e}"))
+    RemoteError::Transient(format!("network error: {}", e.without_url()))
 }
 
 fn http_error(status: StatusCode, resp: &Response) -> RemoteError {
@@ -644,6 +644,8 @@ impl Tree {
             match self.nodes.get(h) {
                 Some(n) if n.kind == 4 => return true,
                 Some(n) if n.kind >= 2 => return false,
+                // Beneath a file: an old version of it, which MEGA may purge.
+                Some(n) if n.kind == 0 && h != handle => return true,
                 Some(n) => h = &n.parent,
                 None => return false,
             }
@@ -762,7 +764,7 @@ impl Mega {
             let v: Value = resp
                 .json()
                 .await
-                .map_err(|e| RemoteError::Transient(format!("bad answer from MEGA: {e}")))?;
+                .map_err(|e| RemoteError::Transient(format!("bad answer from MEGA: {}", e.without_url())))?;
             let answer = match v {
                 Value::Array(mut a) if !a.is_empty() => a.swap_remove(0),
                 other => other,
@@ -1002,6 +1004,8 @@ impl Mega {
     }
 
     pub async fn get(&self, id: &str) -> RemoteResult<RemoteMeta> {
+        // Freeing space relies on this answer: a tree up to TREE_TTL old isn't good enough.
+        self.fresh_tree(MISS_REFETCH).await?;
         let n = self.node(id).await?;
         self.with_tree(|t| t.meta(&n)).await
     }
@@ -1009,8 +1013,10 @@ impl Mega {
     /// Items named `name` directly inside `parent`, not in the rubbish bin. MEGA allows several
     /// items with one name, so there can be more than one.
     pub async fn find_child(&self, name: &str, parent: &str, folder: bool) -> RemoteResult<Vec<RemoteMeta>> {
-        if self.node(parent).await.is_err() {
-            return Ok(vec![]);
+        match self.node(parent).await {
+            Ok(_) => {}
+            Err(RemoteError::NotFound) => return Ok(vec![]),
+            Err(e) => return Err(e),
         }
         self.with_tree(|t| {
             let mut found: Vec<RemoteMeta> = t
@@ -1359,7 +1365,7 @@ impl Mega {
         let mut data = resp
             .bytes()
             .await
-            .map_err(|e| RemoteError::Transient(format!("download interrupted: {e}")))?
+            .map_err(|e| RemoteError::Transient(format!("download interrupted: {}", e.without_url())))?
             .to_vec();
         if data.len() as u64 != end - from {
             return Err(RemoteError::Transient("MEGA sent a short range".into()));
@@ -1383,7 +1389,7 @@ impl Mega {
             let mut macs = Macs::new(&key.aes, key.nonce, 0, [0; 16]);
             let mut stream = resp.bytes_stream();
             while let Some(chunk) = stream.next().await {
-                let mut chunk = chunk.map_err(|e| RemoteError::Transient(format!("download interrupted: {e}")))?.to_vec();
+                let mut chunk = chunk.map_err(|e| RemoteError::Transient(format!("download interrupted: {}", e.without_url())))?.to_vec();
                 if total + chunk.len() as u64 > size {
                     return Err(RemoteError::Transient("MEGA sent more than the file holds".into()));
                 }
@@ -1533,6 +1539,7 @@ async fn solve_challenge(header: &str) -> RemoteResult<String> {
 
 /// "report.pdf" → "report (replaced 2026-10-21).pdf"; ".bashrc" → ".bashrc (replaced …)".
 fn replaced_name(name: &str, date: &str) -> String {
+    let name = &crate::util::shorten_name(name, crate::util::REPLACED_STEM_MAX);
     match name.rfind('.') {
         Some(i) if i > 0 => format!("{} (replaced {date}){}", &name[..i], &name[i..]),
         _ => format!("{name} (replaced {date})"),

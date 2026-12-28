@@ -1,9 +1,9 @@
 name: clouddrop_app
-description: "CloudDrop - the desktop app (Fluent design) for the upload-only Google Drive folder."
+description: "CloudDrop - the desktop app (Fluent design) for the upload-only cloud folder."
 publish_to: 'none'
 
 # Windows: the first three numbers are the product version, the last one the build suffix.
-version: 0.3.2+5
+version: 1.0.0+5
 
 environment:
   sdk: ^3.12.2

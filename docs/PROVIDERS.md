@@ -1,6 +1,6 @@
 # More clouds than Google Drive
 
-Status (0.3.2): **OneDrive, Dropbox, WebDAV, Nextcloud, S3-compatible storage, SFTP and MEGA are
+Status (1.0.0): **OneDrive, Dropbox, WebDAV, Nextcloud, S3-compatible storage, SFTP and MEGA are
 built** and tested against fake servers (SFTP against a real OpenSSH). **OneDrive and Dropbox** have
 also been tried with real accounts (a personal OneDrive), and the snap and PPA (and the Microsoft
 Store, from its next update) carry CloudDrop's own app registrations for both, so they sign in out
@@ -750,11 +750,12 @@ The engine reads `Capabilities` and does the rest; providers don't touch `engine
                                           "required": true, "hint": "https://cloud.example.com/remote.php/dav/files/me"}]}}]
 ```
 
-`sign_in.kind` is `google`, `oauth`, `nextcloud` or `form`.
+`sign_in.kind` is `google`, `oauth`, `nextcloud` or `form`. `"available": false` marks a cloud this
+build can't sign in to (no app registration in it or in the config); the apps grey it out.
 
 | Command | What it does |
 | --- | --- |
-| `clouddrop setup --provider <id> [--set key=value]… [--secret key=value]…` | Writes the provider's config section and credentials. |
+| `clouddrop setup --provider <id> [--set key=value]… [--secret key=value]…` | Writes the provider's config section and credentials. The apps pass secrets as JSON in `CLOUDDROP_SECRETS` instead of `--secret`. |
 | `clouddrop login [--no-browser]` | Runs the provider's browser sign-in, if it has one. |
 | `clouddrop check` | Connects with the saved settings and says whether it works. |
 

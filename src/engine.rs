@@ -19,9 +19,10 @@ use crate::notifier::Notifier;
 use crate::store::LocalStore;
 use crate::util::{self, LocalMeta, now_ms};
 use anyhow::{Context, Result};
+use futures_util::FutureExt;
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use notify::event::{AccessKind, AccessMode, ModifyKind, RenameMode};
-use notify::{EventKind, RecursiveMode, Watcher};
+use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -36,6 +37,12 @@ const AUTO_FREE_EVERY: Duration = Duration::from_secs(30);
 /// How long a pinned placeholder's download may take before it's tried again.
 const HYDRATE_RETRY: Duration = Duration::from_secs(120);
 const DAY_MS: i64 = 24 * 3600 * 1000;
+/// How long automatic space saving leaves a file alone whose check failed.
+const FREE_RETRY: Duration = Duration::from_secs(1800);
+/// Candidates for automatic space saving read at a time.
+const FREE_PAGE: usize = 256;
+/// How often it is checked that the sync folder is there.
+const FOLDER_CHECK: Duration = Duration::from_secs(2);
 
 struct Inflight {
     id: u64,
@@ -111,6 +118,26 @@ pub struct Engine {
     last_rescan: Instant,
     last_error_note: Option<Instant>,
     warned: HashSet<String>,
+    fs_tx: mpsc::UnboundedSender<notify::Result<notify::Event>>,
+    watcher: Option<RecommendedWatcher>,
+    /// The sync folder itself is gone (an unplugged drive, a folder moved away): nothing in it
+    /// counts as deleted until it is back.
+    folder_missing: bool,
+    folder_checked: Instant,
+    /// CloudDrop's own config file and directories, where they are inside the sync folder.
+    own_dirs: Vec<String>,
+    /// Versions kept already in this run (cloud id → what the cloud held), so a retried upload
+    /// doesn't keep the same one again.
+    kept: HashMap<String, String>,
+    /// Files whose check for automatic space saving failed, and when.
+    free_failed: HashMap<String, Instant>,
+}
+
+/// Nothing is at `path`. Any other error (no permission, a drive that doesn't answer) says
+/// nothing about whether the item is still there.
+fn is_gone(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .is_err_and(|e| matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory))
 }
 
 fn backoff_ms(attempts: i64) -> i64 {
@@ -305,10 +332,14 @@ pub async fn run_with_caps(
 ) -> Result<()> {
     let RunOptions { config_file, store, label } = opts;
     let root = cfg.sync_dir.clone();
-    std::fs::create_dir_all(&root)
-        .with_context(|| format!("cannot create {}", root.display()))?;
     db.bind_root(&root)?;
     db.bind_provider(cfg.provider)?;
+    // A folder that held files is only waited for: made anew, it would look like one whose
+    // files were all deleted (its drive may just not be connected).
+    if !db.has_local_entries()? {
+        std::fs::create_dir_all(&root)
+            .with_context(|| format!("cannot create {}", root.display()))?;
+    }
     let _ = control::clear_stop(&db); // a stale request must not stop this run
     let reset = db.reset_uploading()?;
     if reset > 0 {
@@ -317,6 +348,13 @@ pub async fn run_with_caps(
     jobs::remove_stale_downloads(&data_dir);
 
     let (job_tx, mut job_rx) = mpsc::unbounded_channel();
+    let (fs_tx, mut fs_rx) = mpsc::unbounded_channel();
+    let own_dirs = [Some(data_dir.as_path()), config_file.as_deref(), config_file.as_deref().and_then(Path::parent)]
+        .into_iter()
+        .flatten()
+        .filter_map(|d| util::rel_path(&root, d))
+        .filter(|d| !d.is_empty())
+        .collect();
     let remote_provider = remote.provider();
     let mut eng = Engine {
         ignore: build_ignore(&cfg.ignore)?,
@@ -356,6 +394,13 @@ pub async fn run_with_caps(
         last_rescan: Instant::now(),
         last_error_note: None,
         warned: HashSet::new(),
+        fs_tx,
+        watcher: None,
+        folder_missing: false,
+        folder_checked: Instant::now(),
+        own_dirs,
+        kept: HashMap::new(),
+        free_failed: HashMap::new(),
     };
 
     eng.write_status(Some((Phase::Starting, None)));
@@ -367,22 +412,11 @@ pub async fn run_with_caps(
         }
     }
 
-    let (fs_tx, mut fs_rx) = mpsc::unbounded_channel();
-    let watcher = notify::recommended_watcher(move |res| {
-        let _ = fs_tx.send(res);
-    })
-    .and_then(|mut w| w.watch(&eng.root, RecursiveMode::Recursive).map(|_| w));
-    let _watcher = match watcher {
-        Ok(w) => Some(w),
-        Err(e) => {
-            tracing::warn!("cannot watch {}: {e}; falling back to a rescan every minute", eng.root.display());
-            eng.cfg.rescan_secs = eng.cfg.rescan_secs.min(60);
-            None
-        }
-    };
-
-    eng.rescan();
-    tracing::info!("watching {}", eng.root.display());
+    if eng.folder_present() {
+        eng.watch();
+        eng.rescan();
+        tracing::info!("watching {}", eng.root.display());
+    }
 
     let mut tick = tokio::time::interval(TICK);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -477,6 +511,82 @@ impl Engine {
         Ok(id)
     }
 
+    // ---------- the sync folder ----------
+
+    /// Watches the folder and everything in it. Symbolic links are not followed: what they
+    /// point to is not in the folder.
+    fn watch(&mut self) {
+        let tx = self.fs_tx.clone();
+        let root = self.root.clone();
+        // The folder may be a link itself: what it points to is watched, under its own name.
+        let real = std::fs::symlink_metadata(&root)
+            .is_ok_and(|m| m.is_symlink())
+            .then(|| std::fs::canonicalize(&root).ok())
+            .flatten();
+        let (from, to) = (real.clone(), root.clone());
+        let watcher = RecommendedWatcher::new(
+            move |mut res: notify::Result<notify::Event>| {
+                if let (Some(from), Ok(ev)) = (&from, &mut res) {
+                    for p in &mut ev.paths {
+                        if let Ok(rel) = p.strip_prefix(from) {
+                            *p = to.join(rel);
+                        }
+                    }
+                }
+                let _ = tx.send(res);
+            },
+            notify::Config::default().with_follow_symlinks(false),
+        )
+        .and_then(|mut w| w.watch(real.as_deref().unwrap_or(&root), RecursiveMode::Recursive).map(|_| w));
+        self.watcher = match watcher {
+            Ok(w) => Some(w),
+            Err(e) => {
+                tracing::warn!("cannot watch {}: {e}; falling back to a rescan every minute", root.display());
+                self.cfg.rescan_secs = self.cfg.rescan_secs.min(60);
+                None
+            }
+        };
+    }
+
+    /// The sync folder is there. When it isn't, everything waits until it is back.
+    fn folder_present(&mut self) -> bool {
+        let there = std::fs::metadata(&self.root).is_ok_and(|m| m.is_dir());
+        if !there {
+            if !self.folder_missing {
+                let msg = self.folder_message();
+                tracing::warn!("{msg}");
+                self.notifier.send("CloudDrop is paused", &msg);
+            }
+            self.folder_missing = true;
+        }
+        there
+    }
+
+    fn folder_message(&self) -> String {
+        format!(
+            "{} is missing. Connect its drive, or create the folder again. Nothing was deleted from {}.",
+            self.root.display(),
+            self.provider.display_name()
+        )
+    }
+
+    /// Notices that the sync folder has gone, and carries on once it is back.
+    fn check_folder(&mut self) {
+        if self.folder_checked.elapsed() < FOLDER_CHECK {
+            return;
+        }
+        self.folder_checked = Instant::now();
+        if self.folder_present() && self.folder_missing {
+            tracing::info!("{} is back", self.root.display());
+            self.folder_missing = false;
+            if cfg!(windows) {
+                self.stop_now = true; // File Explorer's cloud folder has to be connected again
+            }
+            self.watch();
+            self.needs_rescan = true;
+        }
+    }
+
     // ---------- paths ----------
 
     fn rel(&mut self, abs: &Path) -> Option<String> {
@@ -492,6 +602,7 @@ impl Engine {
 
     fn ignored(&self, rel: &str) -> bool {
         rel.split('/').any(|part| self.ignore.is_match(part))
+            || self.own_dirs.iter().any(|d| rel.strip_prefix(d.as_str()).is_some_and(|r| r.is_empty() || r.starts_with('/')))
     }
 
     fn warn_once(&mut self, msg: &str) {
@@ -533,7 +644,7 @@ impl Engine {
     fn cloud_name_for(&self, e: &Entry, parent_id: &str) -> String {
         let local = util::name_of(&e.path);
         let caps = &self.caps;
-        if caps.forbidden_chars.is_empty() && !caps.case_insensitive {
+        if caps.forbidden_chars.is_empty() && !caps.case_insensitive && caps.stable_ids {
             return local.to_string();
         }
         let base = cloud_safe_name(local, caps.forbidden_chars);
@@ -598,10 +709,13 @@ impl Engine {
         }
     }
 
-    fn put(&self, e: &Entry) {
-        if let Err(err) = self.db.put(e) {
+    /// Records `e`; false when that failed (a full disk).
+    fn put(&self, e: &Entry) -> bool {
+        let saved = self.db.put(e);
+        if let Err(err) = &saved {
             tracing::error!("database write failed for {}: {err}", e.path);
         }
+        saved.is_ok()
     }
 
     fn activity(&self, kind: ActivityKind, path: &str, bytes: Option<i64>, detail: Option<&str>) {
@@ -759,6 +873,9 @@ impl Engine {
     // ---------- reconciling one path ----------
 
     fn process_dirty(&mut self) {
+        if self.dirty.is_empty() || !self.folder_present() {
+            return;
+        }
         let settle = Duration::from_secs(self.cfg.settle_secs);
         let now = Instant::now();
         let mut ready: Vec<String> = self
@@ -792,13 +909,19 @@ impl Engine {
         if from_scan && self.dirty.contains_key(rel) {
             return; // still settling
         }
-        let md = match std::fs::symlink_metadata(self.abs(rel)) {
+        if !from_scan && util::behind_link(&self.root, rel) {
+            return; // not in the folder; the link itself is looked at below
+        }
+        let abs = self.abs(rel);
+        let md = match std::fs::symlink_metadata(&abs) {
             Ok(md) => md,
-            Err(_) => return self.handle_removed(rel),
+            Err(_) if is_gone(&abs) => return self.handle_removed(rel),
+            Err(e) => return self.warn_once(&format!("cannot look at {rel}: {e}")),
         };
         if md.file_type().is_symlink() {
             self.warn_once(&format!("skipping symlink {rel}"));
-            return;
+            // What was here before the link is no longer in the folder.
+            return self.handle_removed(rel);
         }
         if !md.is_dir() && !md.is_file() {
             return;
@@ -1044,13 +1167,23 @@ impl Engine {
     fn rescan(&mut self) {
         self.needs_rescan = false;
         self.last_rescan = Instant::now();
+        if !self.folder_present() {
+            return;
+        }
         let started = Instant::now();
         self.scan_dir("");
 
         for e in self.db.subtree("").unwrap_or_default() {
+            if e.state == State::Uploading && !self.inflight.contains_key(&e.path) {
+                // Its result could not be recorded: look again.
+                if let Some(mut e) = self.get(&e.path).filter(|cur| cur.state == State::Uploading) {
+                    e.requeue();
+                    self.put(&e);
+                }
+            }
             if e.state != State::CloudOnly
                 && !self.inflight.contains_key(&e.path)
-                && std::fs::symlink_metadata(self.abs(&e.path)).is_err()
+                && is_gone(&self.abs(&e.path))
                 && self.get(&e.path).is_some_and(|cur| cur.state != State::CloudOnly)
             {
                 self.handle_removed(&e.path);
@@ -1126,6 +1259,7 @@ impl Engine {
         {
             self.rescan();
         }
+        self.check_folder();
         self.process_dirty();
         self.check_pause();
         self.check_user_pause();
@@ -1166,29 +1300,49 @@ impl Engine {
         {
             return;
         }
+        if self.folder_missing {
+            return;
+        }
         self.last_auto_free = Some(Instant::now());
+        self.free_failed.retain(|_, t| t.elapsed() < FREE_RETRY);
         let cutoff = now_ms() - days as i64 * DAY_MS;
-        let candidates = match self.db.free_candidates(cutoff, 32) {
-            Ok(c) => c,
-            Err(err) => {
-                tracing::error!("cannot read free candidates: {err}");
+        let mut offset = 0;
+        // Page by page: files that are kept here must not hide the ones after them.
+        loop {
+            let page = match self.db.free_candidates(cutoff, FREE_PAGE, offset) {
+                Ok(c) => c,
+                Err(err) => {
+                    tracing::error!("cannot read free candidates: {err}");
+                    return;
+                }
+            };
+            let more = page.len() == FREE_PAGE;
+            offset += page.len();
+            if !self.free_some(page) || !more {
                 return;
             }
-        };
+        }
+    }
+
+    /// Starts checks of `candidates` for automatic space saving; false when all slots are taken.
+    fn free_some(&mut self, candidates: Vec<Entry>) -> bool {
         for e in candidates {
             if self.inflight.len() >= self.cfg.parallel_uploads {
-                break;
+                return false;
             }
             if self.cfg.keeps_local(&e.path)
+                || self.free_failed.contains_key(&e.path)
                 || self.inflight.contains_key(&e.path)
                 || self.dirty.contains_key(&e.path)
                 || self.store.is_pinned(&self.abs(&e.path))
                 || self.waits_for_move(&e)
+                || util::behind_link(&self.root, &e.path)
             {
                 continue;
             }
             self.dispatch(e, String::new(), String::new(), false, true);
         }
+        true
     }
 
     /// Follows the pause switch in the database; pausing cancels running uploads
@@ -1228,6 +1382,9 @@ impl Engine {
     }
 
     fn current_phase(&self, waiting: u64) -> (Phase, Option<String>) {
+        if self.folder_missing {
+            return (Phase::FolderMissing, Some(self.folder_message()));
+        }
         if self.user_paused {
             return (Phase::Paused, None);
         }
@@ -1295,19 +1452,32 @@ impl Engine {
     fn schedule(&mut self) {
         if self.paused.is_some()
             || self.user_paused
+            || self.folder_missing
             || self.inflight.len() >= self.cfg.parallel_uploads
         {
             return;
         }
+        // Items that can't start yet (their folder failed) must not hide the ones after them.
+        let mut limit = 64;
+        while !self.schedule_some(limit) && limit < 4096 {
+            limit *= 8;
+        }
+    }
+
+    /// Starts jobs for the first `limit` ready entries. False when there may be more ready ones
+    /// and none of these had anything to do.
+    fn schedule_some(&mut self, limit: usize) -> bool {
         let settle_ns = self.cfg.settle_secs as i64 * 1_000_000_000;
         let now_ns = now_ms() * 1_000_000;
-        let candidates = match self.db.ready_jobs(now_ms(), 64) {
+        let candidates = match self.db.ready_jobs(now_ms(), limit) {
             Ok(c) => c,
             Err(err) => {
                 tracing::error!("cannot read the queue: {err}");
-                return;
+                return true;
             }
         };
+        let all = candidates.len() < limit;
+        let mut busy = !self.inflight.is_empty();
         for mut e in candidates {
             if self.inflight.len() >= self.cfg.parallel_uploads {
                 break;
@@ -1318,7 +1488,8 @@ impl Engine {
             // Give writers a moment even if we missed their events.
             if e.kind == Kind::File
                 && e.state == State::Pending
-                && e.local_mtime_ns.is_some_and(|m| now_ns - m < settle_ns)
+                // (A time in the future, from a camera or a changed clock, says nothing.)
+                && e.local_mtime_ns.is_some_and(|m| (0..settle_ns).contains(&(now_ns - m)))
             {
                 continue;
             }
@@ -1339,6 +1510,7 @@ impl Engine {
 
             // Nothing to send: already named and placed right.
             if (e.kind == Kind::Dir || placement_only) && e.drive_id.is_some() && placed {
+                busy = true;
                 if placement_only {
                     e.move_pending = false;
                 } else {
@@ -1360,10 +1532,14 @@ impl Engine {
 
             if !placement_only {
                 e.state = State::Uploading;
-                self.put(&e);
+                if !self.put(&e) {
+                    break; // the result couldn't be recorded either: it would upload again and again
+                }
             }
+            busy = true;
             self.dispatch(e, name, parent_id, placement_only, false);
         }
+        all || busy
     }
 
     fn dispatch(&mut self, e: Entry, name: String, parent_id: String, placement_only: bool, free: bool) {
@@ -1373,6 +1549,14 @@ impl Engine {
         let is_file = e.kind == Kind::File;
         let total = e.local_size.unwrap_or(0) as u64;
         let target = (!free).then(|| (parent_id.clone(), name.clone()));
+        // Items of other entries in that folder, which may still have the name this one gets
+        // (renamed here, not there yet): never taken for this one's.
+        let others = if free || e.drive_id.is_some() {
+            HashSet::new()
+        } else {
+            self.db.cloud_ids_in(&parent_id, &path).unwrap_or_default()
+        };
+        let kept = e.drive_id.as_ref().and_then(|id| self.kept.get(id)).cloned();
         let spec = JobSpec {
             id,
             abs: self.abs(&path),
@@ -1384,9 +1568,18 @@ impl Engine {
             entry: e,
             caps: self.caps.clone(),
             tmp_dir: self.data_dir.clone(),
+            others,
+            kept,
         };
         tracing::debug!("job {id}: {path}{}", if free { " (free)" } else { "" });
-        let handle = tokio::spawn(jobs::run(spec, self.remote.clone(), self.job_tx.clone()));
+        let (remote, tx) = (self.remote.clone(), self.job_tx.clone());
+        let handle = tokio::spawn(async move {
+            // A job that panics still reports back, or its entry would never be tried again.
+            if std::panic::AssertUnwindSafe(jobs::run(spec, remote, tx.clone())).catch_unwind().await.is_err() {
+                let outcome = JobOutcome::Failed(RemoteError::Transient("an internal error".into()));
+                let _ = tx.send(JobEvent::Finished { id, outcome });
+            }
+        });
         self.inflight.insert(
             path,
             Inflight {
@@ -1425,6 +1618,9 @@ impl Engine {
                     job.progress = (sent, total);
                 }
             }
+            JobEvent::Kept { cloud_id, held } => {
+                self.kept.insert(cloud_id, held);
+            }
             JobEvent::Session { id, url, md5 } => {
                 if let Some(path) = self.path_of_job(id)
                     && let Some(mut e) = self.get(&path)
@@ -1454,7 +1650,19 @@ impl Engine {
         }
         match outcome {
             JobOutcome::FreeReady(_) | JobOutcome::FreeSkip(_) => {}
+            JobOutcome::Done(d) if d.trashed && !job.deleted => {
+                // Uploaded into a folder that is in the trash: it would be deleted with it.
+                e.drive_id = None;
+                e.cloud_name = None;
+                e.cloud_parent = None;
+                e.set_content_hash(None);
+                e.upload_url = None;
+                e.upload_md5 = None;
+                let msg = format!("its folder is in the {} trash", self.provider.display_name());
+                self.lost_folder(e, msg);
+            }
             JobOutcome::Done(d) => {
+                self.kept.remove(&d.drive_id);
                 let content_changed = e.kind == Kind::File && d.hash.is_some() && e.content_hash() != d.hash;
                 let had_cloud_copy = e.md5.is_some();
                 let came_back_from_cloud = e.pin_prev;
@@ -1478,7 +1686,8 @@ impl Engine {
                 e.move_pending = false;
                 if job.placement_only {
                     e.state = State::CloudOnly;
-                    return self.put(&e);
+                    self.put(&e);
+                    return;
                 }
                 e.pin_prev = false;
                 self.last_transient = None;
@@ -1501,7 +1710,8 @@ impl Engine {
                 }
                 if job.deleted {
                     e.state = State::CloudOnly;
-                    return self.put(&e);
+                    self.put(&e);
+                    return;
                 }
                 if let Some(l) = d.local {
                     e.set_local(Some(l));
@@ -1515,7 +1725,8 @@ impl Engine {
                         e.state = State::Pending;
                         e.retry_at = Some(now_ms() + backoff_ms(e.attempts));
                     }
-                    return self.put(&e);
+                    self.put(&e);
+                    return;
                 }
                 e.attempts = 0;
                 let local_same = match LocalMeta::read(&self.abs(path)) {
@@ -1562,6 +1773,10 @@ impl Engine {
                         self.last_transient = Some((Instant::now(), msg.clone()));
                         e.error = Some(msg);
                     }
+                    RemoteError::NotFound if !job.placement_only && !job.deleted => {
+                        // The item itself is made anew when it is gone; so its folder is.
+                        return self.lost_folder(e, describe(&err, self.provider));
+                    }
                     // Storage full is shown like any upload that can't succeed by itself.
                     RemoteError::NotFound | RemoteError::Quota(_) | RemoteError::Permanent(_) => {
                         let msg = describe(&err, self.provider);
@@ -1587,6 +1802,42 @@ impl Engine {
         }
     }
 
+    /// The cloud folder that should hold `e` was deleted or trashed there. Makes the folders
+    /// above it again (or finds them) and tries again; the top folder's loss is for the person
+    /// to settle, which the restarted engine tells them.
+    fn lost_folder(&mut self, mut e: Entry, msg: String) {
+        e.attempts += 1;
+        e.error = Some(msg.clone());
+        if e.attempts >= MAX_CONTENT_RETRIES {
+            tracing::error!("{}: {msg}", e.path);
+            self.note_error(&e.path, &msg);
+            self.activity(ActivityKind::Failed, &e.path, e.local_size, Some(&msg));
+            e.state = State::Error;
+            self.put(&e);
+            return;
+        }
+        tracing::warn!("{}: {msg}; making its folder again", e.path);
+        e.state = State::Pending;
+        e.retry_at = Some(now_ms() + backoff_ms(e.attempts));
+        self.put(&e);
+        let mut p = util::parent_of(&e.path);
+        if p.is_empty() && e.attempts == 1 {
+            self.stop_now = true;
+        }
+        while !p.is_empty() {
+            if let Some(mut dir) = self.get(p).filter(|_| !self.inflight.contains_key(p)) {
+                dir.drive_id = None;
+                dir.cloud_name = None;
+                dir.cloud_parent = None;
+                if dir.state != State::CloudOnly {
+                    dir.requeue();
+                }
+                self.put(&dir);
+            }
+            p = util::parent_of(p);
+        }
+    }
+
     /// Result of a free check: delete the local copy only if it is still exactly
     /// the file that was verified against Drive.
     fn apply_free(&mut self, mut e: Entry, job: Inflight, outcome: JobOutcome) {
@@ -1596,6 +1847,7 @@ impl Engine {
             JobOutcome::FreeReady(checked) => {
                 let abs = self.abs(&path);
                 let unchanged = e.state == State::Synced
+                    && !util::behind_link(&self.root, &path)
                     && LocalMeta::read(&abs).ok() == Some(checked)
                     && e.local() == Some(checked);
                 if !unchanged {
@@ -1621,9 +1873,20 @@ impl Engine {
                 mark_for_reupload(&mut e, skip == FreeSkip::CloudDiffers);
                 self.put(&e);
             }
-            JobOutcome::FreeSkip(FreeSkip::LocalChanged) | JobOutcome::Vanished => self.mark_dirty(path),
+            JobOutcome::FreeSkip(FreeSkip::LocalChanged) => {
+                // Other content under the same size and time: upload it.
+                if e.state == State::Synced {
+                    e.requeue();
+                    self.put(&e);
+                }
+                self.mark_dirty(path);
+            }
+            JobOutcome::Vanished => self.mark_dirty(path),
             JobOutcome::Failed(RemoteError::Auth(msg)) => self.pause(msg),
-            JobOutcome::Failed(err) => tracing::debug!("{path}: free check failed: {err}"),
+            JobOutcome::Failed(err) => {
+                tracing::warn!("{path}: cannot check its cloud copy, so it stays here for now: {err}");
+                self.free_failed.insert(path, Instant::now());
+            }
             JobOutcome::Done(_) => {}
         }
     }

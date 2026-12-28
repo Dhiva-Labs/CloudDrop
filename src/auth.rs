@@ -126,6 +126,7 @@ pub async fn login(cfg: &Config, token_file: &Path, show_url: impl FnOnce(&str))
     let http = crate::drive::http_client();
     let resp = http
         .post(&cfg.endpoints.token_url)
+        .timeout(crate::oauth::ANSWER)
         .form(&[
             ("code", code.as_str()),
             ("client_id", cfg.client_id.as_str()),
@@ -158,12 +159,21 @@ pub async fn login(cfg: &Config, token_file: &Path, show_url: impl FnOnce(&str))
 /// Serves the loopback redirect until a request carries `code` (or an error) for our `state`.
 pub(crate) async fn wait_for_code(listener: &tokio::net::TcpListener, state: &str) -> Result<String> {
     loop {
-        let (mut sock, _) = listener.accept().await?;
+        let Ok((mut sock, _)) = listener.accept().await else {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            continue;
+        };
         let mut buf = vec![0u8; 8192];
-        let n = sock.read(&mut buf).await.unwrap_or(0);
+        // Browsers open connections ahead of need and send nothing on them: don't wait for those.
+        let n = match tokio::time::timeout(Duration::from_secs(2), sock.read(&mut buf)).await {
+            Ok(Ok(n)) if n > 0 => n,
+            _ => continue,
+        };
         let req = String::from_utf8_lossy(&buf[..n]);
         let target = req.split_whitespace().nth(1).unwrap_or("/").to_string();
-        let parsed = url::Url::parse(&format!("http://localhost{target}"))?;
+        let Ok(parsed) = url::Url::parse(&format!("http://localhost{target}")) else {
+            continue;
+        };
         let params: std::collections::HashMap<_, _> = parsed.query_pairs().into_owned().collect();
 
         let (status, page, outcome) = if parsed.path() != "/" {

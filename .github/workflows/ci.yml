@@ -278,6 +278,10 @@ jobs:
             elf_machine: ARM aarch64
     steps:
       - uses: actions/checkout@v7
+      # A test build: CloudDrop's own Google, OneDrive and Dropbox clients aren't in the
+      # repository. (A file, since snapcraft passes no variables on to its container.)
+      - name: Build without the built-in sign-ins
+        run: touch packaging/without-oauth-client
       - uses: snapcore/action-build@v1
         id: build
       - name: The snap is ${{ matrix.arch }}

@@ -389,6 +389,7 @@ class AppController extends ChangeNotifier {
         // Not asked yet: the dot waits for the engine rather than crying wolf.
         signedIn: st?.signedIn ?? true,
         daemon: _otherDaemons[c.name],
+        engineError: st?.engineError,
         counts: Counts(failed: st?.files['error'] ?? 0),
         provider: provider,
       ),
@@ -604,6 +605,7 @@ class AppController extends ChangeNotifier {
             cfg: cfg,
             signedIn: st.signedIn,
             daemon: _daemon,
+            engineError: st.engineError,
             paused: _paused,
             counts: _counts,
             cloudBytes: _cloudBytes,

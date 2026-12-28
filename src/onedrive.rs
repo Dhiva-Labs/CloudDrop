@@ -79,7 +79,7 @@ pub struct NotSignedIn;
 
 impl TokenSource for NotSignedIn {
     fn token(&self) -> BoxFuture<'_, RemoteResult<String>> {
-        Box::pin(async { Err(RemoteError::Auth("OneDrive sign-in isn't available in this build yet".into())) })
+        Box::pin(async { Err(RemoteError::Auth("this build of CloudDrop can't sign in to OneDrive; the saved sign-in is kept for one that can".into())) })
     }
 
     fn refresh(&self) -> BoxFuture<'_, RemoteResult<String>> {
@@ -320,6 +320,18 @@ impl OneDrive {
         Ok(json::<Item>(self.call(|c| c.patch(&url).json(&body)).await?).await?.into())
     }
 
+    /// "<stem> (replaced YYYY-MM-DD).<ext>" for `name`, numbered when `parent` has that already.
+    async fn free_replaced_name(&self, name: &str, parent: &str) -> RemoteResult<String> {
+        let base = replaced_name(name, &utc_date(SystemTime::now()));
+        let mut free = base.clone();
+        let mut n = 1;
+        while !self.find_child(&free, parent, false).await?.is_empty() {
+            n += 1;
+            free = crate::util::numbered_name(&base, n);
+        }
+        Ok(free)
+    }
+
     /// OneDrive can't pin a version, so this keeps the current content as a copy next to the
     /// file, "<stem> (replaced YYYY-MM-DD).<ext>" (UTC date; " (2)" and up when taken), and
     /// waits until OneDrive has finished making it.
@@ -329,13 +341,7 @@ impl OneDrive {
         let Some(parent) = parent_ref.id else {
             return Err(RemoteError::Permanent("OneDrive did not say which folder the file is in.".into()));
         };
-        let base = replaced_name(&item.name, &utc_date(SystemTime::now()));
-        let mut name = base.clone();
-        let mut n = 1;
-        while !self.find_child(&name, &parent, false).await?.is_empty() {
-            n += 1;
-            name = crate::util::numbered_name(&base, n);
-        }
+        let name = self.free_replaced_name(&item.name, &parent).await?;
         let mut target = json!({ "id": parent });
         if let Some(drive) = parent_ref.drive_id {
             target["driveId"] = json!(drive);
@@ -415,7 +421,19 @@ impl OneDrive {
             // 2026-10), though the docs list it. A file that won't fit is refused (507) when its
             // first fragment arrives instead.
             let body = json!({ "item": { "@microsoft.graph.conflictBehavior": behavior } });
-            let v: Value = json(self.call(|c| c.post(&url).json(&body)).await?).await?;
+            let mut resp = self.send(|c| c.post(&url).json(&body)).await?;
+            if resp.status() == StatusCode::CONFLICT && existing.is_none() {
+                // Another file has the name: it is renamed out of the way, never replaced.
+                for other in self.find_child(name, parent, false).await? {
+                    if other.folder {
+                        return Err(RemoteError::Permanent(format!("A folder named “{name}” is already there.")));
+                    }
+                    let aside = self.free_replaced_name(name, parent).await?;
+                    self.move_rename(&other.id, Some(&aside), None).await?;
+                }
+                resp = self.send(|c| c.post(&url).json(&body)).await?;
+            }
+            let v: Value = json(checked(resp).await?).await?;
             let upload = v["uploadUrl"]
                 .as_str()
                 .ok_or_else(|| RemoteError::Transient("OneDrive did not return an upload session".into()))?;
@@ -559,7 +577,7 @@ impl OneDrive {
 async fn json<T: for<'de> Deserialize<'de>>(resp: Response) -> RemoteResult<T> {
     resp.json()
         .await
-        .map_err(|e| RemoteError::Transient(format!("bad response from OneDrive: {e}")))
+        .map_err(|e| RemoteError::Transient(format!("bad response from OneDrive: {}", e.without_url())))
 }
 
 /// The response if it succeeded, else its error.
@@ -572,11 +590,11 @@ async fn checked(resp: Response) -> RemoteResult<Response> {
 }
 
 fn network(e: reqwest::Error) -> RemoteError {
-    RemoteError::Transient(format!("network error: {e}"))
+    RemoteError::Transient(format!("network error: {}", e.without_url()))
 }
 
 fn interrupted(e: reqwest::Error) -> RemoteError {
-    RemoteError::Transient(format!("download interrupted: {e}"))
+    RemoteError::Transient(format!("download interrupted: {}", e.without_url()))
 }
 
 fn cannot_write(e: std::io::Error) -> RemoteError {
@@ -670,6 +688,7 @@ fn encode_segment(name: &str) -> String {
 
 /// "report.pdf" → "report (replaced 2026-10-21).pdf"; ".bashrc" → ".bashrc (replaced 2026-10-21)".
 pub(crate) fn replaced_name(name: &str, date: &str) -> String {
+    let name = &crate::util::shorten_name(name, crate::util::REPLACED_STEM_MAX);
     match name.rfind('.') {
         Some(i) if i > 0 => format!("{} (replaced {date}){}", &name[..i], &name[i..]),
         _ => format!("{name} (replaced {date})"),

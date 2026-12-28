@@ -706,7 +706,7 @@ dependencies = [
 
 [[package]]
 name = "clouddrop"
-version = "0.3.2"
+version = "1.0.0"
 dependencies = [
  "aes",
  "anyhow",
@@ -748,7 +748,7 @@ dependencies = [
 
 [[package]]
 name = "clouddrop-agent"
-version = "0.3.2"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "cloud-filter",
@@ -764,7 +764,7 @@ dependencies = [
 
 [[package]]
 name = "clouddrop-gui"
-version = "0.3.2"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -781,7 +781,7 @@ dependencies = [
 
 [[package]]
 name = "clouddrop-tray"
-version = "0.3.2"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "futures-util",

@@ -1,10 +1,38 @@
 # Changelog
 
-## 0.3.2 — 2026-12-28
+## 1.0.0 — 2026-12-29
 
-Security updates for the libraries CloudDrop is built with, and packages for more
-distributions. Settings, sign-ins and the list of uploaded files carry over.
+The first stable release. It went through a review of everything that touches your files, in
+the cloud and on your computer, and fixes what that found. Settings, sign-ins and the list of
+uploaded files carry over from 0.3.1; there is nothing to do after the update. (0.3.2 was never
+released; its changes are here.)
 
+- **Changes made in the cloud are kept.** When a file was edited in the cloud and then on your
+  computer, the cloud's version is kept before yours replaces it: pinned on Google Drive, as
+  "name (replaced DATE)" elsewhere. Another file that has the name an upload needs is moved
+  aside, never replaced. On clouds that report no checksum (Nextcloud, WebDAV, SFTP,
+  MEGA), an edit that leaves a file over 8 MB at exactly the same size can't be noticed.
+- **A name used again right after a rename** no longer mixes up the old and the new item.
+- **An unplugged drive isn't an emptied folder.** When the folder CloudDrop uploads is missing,
+  it says so and waits; before, everything in it was listed as cloud-only.
+- **Downloading back never replaces a file** you saved under that name meanwhile, and a download
+  that was cut short is refused.
+- **Links are not followed**: what a symbolic link in your folder points to is neither uploaded
+  nor freed.
+- **Folders deleted or trashed in the cloud** are made again when you add files to them.
+- **Slow connections**: a part of a file may take 10 minutes to send instead of 2, so uploads
+  finish on lines slower than about 0.5 Mbit/s.
+- **Files with a date in the future** (from a camera, or a clock that was wrong) are uploaded.
+- **Automatic space saving** goes on past files that are kept or can't be checked.
+- **Windows**: opening a freed file that was changed in the cloud no longer gives an incomplete
+  copy; a file another program has open is tried again by itself; large selections can be
+  downloaded or freed at once.
+- **Clearer messages**: why uploading can't start, settings that can't be read, and clouds a
+  build can't sign in to, which are greyed out in the setup assistant.
+- **Stricter checks** in the sign-in, the setup and the handling of files, and access to
+  CloudDrop's own data for your user only.
+- **Snap**: signing in to Google Drive, OneDrive and Dropbox is built in again; the last 0.3.1
+  snap (revision 4) came without it. Sign-ins from before continue by themselves.
 - **Updated libraries**, with fixes for known security problems in SQLite (the local list of
   files), the SSH code behind SFTP, the code that reads JSON and web addresses, and the
   D-Bus code behind the top-bar icon and notifications. The snap and the Debian package are

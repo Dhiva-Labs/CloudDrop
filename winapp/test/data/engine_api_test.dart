@@ -519,9 +519,8 @@ void main() {
         'url=https://nas/dav',
         '--set',
         'user=me',
-        '--secret',
-        'password=pw',
       ]);
+      expect(runner.envs.last, {'CLOUDDROP_SECRETS': '{"password":"pw"}'});
 
       runner.onRun = (a, e) => const CliResult(
         1,

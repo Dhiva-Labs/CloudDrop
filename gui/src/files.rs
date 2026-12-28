@@ -884,7 +884,7 @@ impl FilesPage {
         }
         self.empty.set_icon_name(Some(icon));
         self.empty.set_title(&title);
-        self.empty.set_description(Some(&text));
+        self.empty.set_description(Some(&ui::esc(&text)));
         self.empty_add.set_visible(add);
         self.stack.set_visible_child_name("empty");
     }

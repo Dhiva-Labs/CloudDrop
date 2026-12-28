@@ -82,7 +82,7 @@ CloudDrop. See the [privacy policy](PRIVACY.md).
   cloud's checksum, or downloads the cloud copy and compares SHA-256 where there is none
   ([`src/actions.rs`](src/actions.rs)); [`free_refuses_unverified_copies`](tests/e2e.rs) and
   `without_hashes_freeing_downloads_and_compares_first` cover it.
-- **Tested against fake clouds.** [`tests/e2e.rs`](tests/e2e.rs) runs 44 end-to-end
+- **Tested against fake clouds.** [`tests/e2e.rs`](tests/e2e.rs) runs 43 end-to-end
   scenarios (rename during upload, expired and revoked tokens, lost database, pause and
   resume) against a mock Google Drive, and the other clouds have their own mock servers in
   [`tests/common`](tests/common) (S3, Dropbox, OneDrive, WebDAV, MEGA, Proton) and an
@@ -93,9 +93,9 @@ CloudDrop. See the [privacy policy](PRIVACY.md).
 
 ## Status and limits
 
-CloudDrop is young: the first release was 0.1.0, the latest is 0.3.2, and there is no
-security audit. Only Google Drive, OneDrive and Dropbox have been tried against real
-accounts. WebDAV/Nextcloud, S3, SFTP and MEGA are labelled preview below and are tested
+1.0.0 is the first stable release. Its code was reviewed for data safety and security by the
+project itself; there has been no independent security audit. Only Google Drive, OneDrive and
+Dropbox have been tried against real accounts. WebDAV/Nextcloud, S3, SFTP and MEGA are labelled preview below and are tested
 against fake servers (SFTP against a real OpenSSH server), not real services. Proton Drive is
 experimental and builds from source only. It is upload-only: there is no download-sync of
 changes made elsewhere in the cloud, and no AppImage or Flatpak (see
@@ -169,7 +169,7 @@ ones reach the Snap Store and the PPA once they are uploaded there; until then, 
 arm64 computer can build from source.
 
 Fedora, RHEL, openSUSE and Arch (x86-64 and arm64), from
-[Releases](https://github.com/Dhiva-Labs/CloudDrop/releases) from 0.3.2 on,
+[Releases](https://github.com/Dhiva-Labs/CloudDrop/releases) from 1.0.0 on,
 repackaged from the same build as the Debian package (which is attached there too, as
 `clouddrop_<version>_<amd64|arm64>.deb`):
 
@@ -197,10 +197,12 @@ CI installs the `.rpm` on Fedora and openSUSE Tumbleweed and the Arch package on
 Linux (x86-64; Arch has no official arm64 image, so the arm64 package gets a static
 check), and starts the command line and the desktop app there.
 
-Like the Windows zips, these are built in CI without CloudDrop's own Google, OneDrive
-and Dropbox clients: for those clouds, set up a client of your own as described in
-[From source](#from-source) and [docs/PROVIDERS.md](docs/PROVIDERS.md). Nextcloud,
-WebDAV, S3, SFTP and MEGA need nothing extra.
+**Google Drive, OneDrive and Dropbox with these packages:** like the Windows zips, they are
+built in CI without CloudDrop's own Google, OneDrive and Dropbox clients. The setup assistant
+then helps you create a Google key of your own (about five minutes, once) and shows OneDrive
+and Dropbox greyed out until you set a client id of your own ([From source](#from-source),
+[docs/PROVIDERS.md](docs/PROVIDERS.md)). To sign in to them without any of that, use the snap
+or the PPA. Nextcloud, WebDAV, S3, SFTP and MEGA need nothing extra.
 
 There is no AppImage or Flatpak: the background service is a systemd user unit that
 the desktop app turns on with `systemctl --user`. Neither format can install that unit
@@ -237,12 +239,14 @@ once):
 
 For OneDrive and Dropbox, register an app of your own as described in
 [docs/PROVIDERS.md](docs/PROVIDERS.md) and put its id in the config (`[onedrive]
-client_id`, `[dropbox] app_key`).
+client_id`, `[dropbox] app_key`), for example with
+`clouddrop setup --provider onedrive --set client_id=…`.
 
 To build with clients compiled in (as the PPA, snap and Store builds do), save them
 before building with `packaging/set-oauth-client.sh client_secret_….json` and
 `packaging/set-oauth-client.sh --onedrive CLIENT_ID --dropbox APP_KEY`; the file they
-write is gitignored.
+write is gitignored. A snap build stops when they are missing; for one without them, create the
+empty file `packaging/without-oauth-client`.
 
 From a terminal instead of the assistant:
 
@@ -304,7 +308,7 @@ the path you give it.
 | You do locally | In the cloud |
 | --- | --- |
 | add a file or folder | uploaded into the matching folder |
-| edit a file | the same cloud file is updated |
+| edit a file | the same cloud file is updated; if it was also edited in the cloud, that version is kept (see below) |
 | rename or move inside `~/CloudDrop` | renamed or moved (no re-upload) |
 | delete a file or folder | **kept**; shown as cloud-only |
 | put a different file where a cloud-only one was | updated; the old content is kept (see below) |
@@ -317,9 +321,11 @@ S3-compatible storage, which has no folders, a rename is a copy, and the old nam
 deleted only when the bucket keeps versions.
 
 A file you download back stays on your computer until you free it again or edit it
-(automatic space saving won't immediately remove it). Temporary files (`*.part`,
+(automatic space saving won't immediately remove it). If the whole folder is missing, for
+example on a drive that isn't connected, CloudDrop waits for it and changes nothing.
+Temporary files (`*.part`,
 `*.crdownload`, `*.tmp`, `*.swp`, `*~`, office lock files, …) are ignored.
-Symlinks are skipped.
+Symlinks are skipped, and so is everything behind them.
 
 ## Configuration
 
@@ -359,6 +365,17 @@ and the sign-in files, readable only by you.
 - **No emblems or menu items in Files**: install `python3-nautilus` and restart Files
   (Settings → *Restart Files*, or `nautilus -q`).
 - **No top-bar icon**: it needs the AppIndicator extension (built into Ubuntu).
+
+- **"Your folder is missing"**: connect the drive it is on, or create the folder again (then
+  what was in it is listed as cloud-only).
+- **SFTP with a key in the snap**: a snap can't read `~/.ssh`; copy the key to a folder outside
+  hidden ones, or use a password.
+
+## Updating to 1.0.0
+
+Update as usual (the PPA, snap and Store do it by themselves; for the other packages install the
+new one over the old one). Settings, sign-ins and the list of uploaded files stay. To go back to
+0.3.1 afterwards, install it again: it reads the same files.
 
 ## Uninstall
 

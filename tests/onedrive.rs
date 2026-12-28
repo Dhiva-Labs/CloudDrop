@@ -231,9 +231,11 @@ async fn replacing_content_names_and_places_the_file() {
     let b = s.od.create_folder("B", &top).await.unwrap();
     let first = s.upload(None, "notes.txt", &a.id, b"version one", UNIT).await;
 
-    // A new file can't take a name that's in use.
-    let clash = s.od.start_upload(None, "NOTES.txt", (&a.id, None), 3, "").await;
-    assert!(matches!(clash, Err(RemoteError::Permanent(ref m)) if m.contains("409")), "{clash:?}");
+    // A new file never takes over a name that's in use: the other file is renamed, whole.
+    s.od.start_upload(None, "NOTES.txt", (&a.id, None), 3, "").await.unwrap();
+    let kept = s.od.get(&first.id).await.unwrap();
+    assert!(kept.name.starts_with("NOTES (replaced 20"), "{}", kept.name);
+    assert_eq!(s.content(&first.id), b"version one");
 
     let bytes = data(UNIT + 3);
     let session = s

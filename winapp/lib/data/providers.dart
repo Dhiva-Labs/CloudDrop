@@ -144,6 +144,7 @@ class CloudProvider {
     this.hasQuota,
     this.customDescription,
     this.ownFolder,
+    this.available = true,
   });
 
   /// `provider` in config.toml and `status --json` (`gdrive`, `onedrive`, …).
@@ -171,6 +172,9 @@ class CloudProvider {
   /// The CLI says whether CloudDrop sees only its own folder; null = it didn't.
   final bool? ownFolder;
 
+  /// This build can sign in there; false without CloudDrop's app registration in it.
+  final bool available;
+
   static const google = CloudProvider(id: 'gdrive', name: 'Google Drive');
 
   bool get isGoogle => id == google.id;
@@ -178,8 +182,10 @@ class CloudProvider {
   /// Where the top CloudDrop folder appears: "My Drive" or the provider's name.
   String get rootLabel => isGoogle ? 'My Drive' : name;
 
-  String get description =>
-      customDescription ??
+  String get description => !available
+      ? 'Not in this build: it has no $name app registration. '
+            'The Microsoft Store version has one.'
+      : customDescription ??
       _known[id]?.text ??
       (signIn == SignInKind.form ? 'Connect with a few details.' : '');
 
@@ -208,6 +214,7 @@ class CloudProvider {
       hasQuota: j['quota'] is bool ? j['quota'] as bool : null,
       customDescription: j['description'] is String ? j['description'] as String : null,
       ownFolder: j['own_folder'] is bool ? j['own_folder'] as bool : null,
+      available: j['available'] != false,
     );
   }
 
@@ -222,7 +229,8 @@ class CloudProvider {
       other.webLinks == webLinks &&
       other.hasQuota == hasQuota &&
       other.customDescription == customDescription &&
-      other.ownFolder == ownFolder;
+      other.ownFolder == ownFolder &&
+      other.available == available;
 
   @override
   int get hashCode => Object.hash(
@@ -235,6 +243,7 @@ class CloudProvider {
     hasQuota,
     customDescription,
     ownFolder,
+    available,
   );
 
   @override

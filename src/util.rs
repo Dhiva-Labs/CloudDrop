@@ -126,6 +126,30 @@ pub fn rel_path(root: &Path, path: &Path) -> Option<String> {
     Some(rel.trim_end_matches('/').to_string())
 }
 
+/// Moves `from` to `to` only if nothing is there (`AlreadyExists` otherwise): a plain rename
+/// would replace a file that appeared meanwhile.
+pub fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    match std::fs::hard_link(from, to) {
+        Ok(()) => std::fs::remove_file(from),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
+        // No hard links here (FAT, some network folders): look, then rename.
+        Err(_) if std::fs::symlink_metadata(to).is_ok() => Err(std::io::ErrorKind::AlreadyExists.into()),
+        Err(_) => std::fs::rename(from, to),
+    }
+}
+
+/// A folder above `rel` is a symbolic link, so the item isn't really inside `root`.
+pub fn behind_link(root: &Path, rel: &str) -> bool {
+    let mut p = parent_of(rel);
+    while !p.is_empty() {
+        if std::fs::symlink_metadata(root.join(p)).is_ok_and(|m| m.is_symlink()) {
+            return true;
+        }
+        p = parent_of(p);
+    }
+    false
+}
+
 /// md5 (hex) of everything left in `r`.
 pub fn md5_reader(r: &mut impl Read) -> std::io::Result<String> {
     let mut hasher = Md5::new();
@@ -153,6 +177,42 @@ pub fn numbered_name(name: &str, n: u32) -> String {
         Some(i) if i > 0 => format!("{} ({n}){}", &name[..i], &name[i..]),
         _ => format!("{name} ({n})"),
     }
+}
+
+/// `name` cut to at most `max` bytes, keeping its extension, so something can be added to it
+/// without passing the 255 bytes most file systems and servers allow.
+pub fn shorten_name(name: &str, max: usize) -> String {
+    if name.len() <= max {
+        return name.to_string();
+    }
+    let (stem, ext) = match name.rfind('.') {
+        Some(i) if i > 0 && name.len() - i <= max / 2 => name.split_at(i),
+        _ => (name, ""),
+    };
+    let mut end = max - ext.len();
+    while !stem.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{ext}", &stem[..end])
+}
+
+/// Longest name (in bytes) that " (replaced 2026-10-21) (100)" is added to.
+pub const REPLACED_STEM_MAX: usize = 220;
+
+/// Creates `dir`, and makes it readable only by its owner: the sign-in, and the names of all
+/// files, are in it.
+pub fn private_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(dir)?.permissions().mode();
+        if mode & 0o077 != 0 {
+            // Some file systems have no permissions to set.
+            let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode & 0o700));
+        }
+    }
+    Ok(())
 }
 
 pub fn write_private(path: &Path, data: &[u8]) -> Result<()> {
@@ -206,6 +266,26 @@ mod tests {
         assert_eq!(numbered_name(".bashrc", 3), ".bashrc (3)");
         assert_eq!(numbered_name("Makefile", 2), "Makefile (2)");
         assert_eq!(numbered_name("a.tar.gz", 2), "a.tar (2).gz");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_data_directory_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("a/b");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        private_dir(&dir).unwrap();
+        assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+    }
+
+    #[test]
+    fn names_are_shortened_at_characters_and_keep_their_extension() {
+        assert_eq!(shorten_name("a.txt", 10), "a.txt");
+        assert_eq!(shorten_name("abcdefghij.txt", 10), "abcdef.txt");
+        assert_eq!(shorten_name("éééééé.txt", 9), "éé.txt");
+        assert_eq!(shorten_name("abcdefghijkl", 5), "abcde");
     }
 
     #[test]

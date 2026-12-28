@@ -229,6 +229,7 @@ fn child_id(parent: &str, name: &str) -> RemoteResult<String> {
 
 /// "report.pdf" → "report (replaced 2026-10-21).pdf"; the n-th of a day gets " (n)" as well.
 fn replaced_name(name: &str, date: &str, n: u32) -> String {
+    let name = &crate::util::shorten_name(name, crate::util::REPLACED_STEM_MAX);
     let base = match name.rfind('.') {
         Some(i) if i > 0 => format!("{} (replaced {date}){}", &name[..i], &name[i..]),
         _ => format!("{name} (replaced {date})"),

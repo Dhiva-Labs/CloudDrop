@@ -44,7 +44,7 @@ $link = $shell.CreateShortcut((Join-Path ([Environment]::GetFolderPath('Programs
 $link.TargetPath = $app
 $link.WorkingDirectory = $dest
 $link.IconLocation = $icon
-$link.Description = 'Upload a folder to Google Drive'
+$link.Description = 'Upload a folder to your cloud'
 $link.Save()
 
 $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\CloudDrop'

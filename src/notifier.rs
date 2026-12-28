@@ -33,7 +33,7 @@ impl Notifier {
             if let Err(e) = notify_rust::Notification::new()
                 .appname("CloudDrop")
                 .summary(&summary)
-                .body(&body)
+                .body(&plain(&body))
                 .icon("folder-remote")
                 .show()
             {
@@ -50,15 +50,34 @@ impl Notifier {
         let _ = notify_rust::Notification::new()
             .appname("CloudDrop")
             .summary(&self.title(summary))
-            .body(body)
+            .body(&plain(body))
             .icon("folder-remote")
             .show();
     }
 }
 
+/// `body` (file names, errors) for a notification server: escaped where it reads markup.
+fn plain(body: &str) -> String {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if notify_rust::get_capabilities().is_ok_and(|c| c.iter().any(|c| c == "body-markup")) {
+        return escape_markup(body);
+    }
+    body.to_string()
+}
+
+#[cfg_attr(not(unix), allow(dead_code))]
+fn escape_markup(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_names_are_not_markup() {
+        assert_eq!(escape_markup("R&D <b>.txt"), "R&amp;D &lt;b&gt;.txt");
+    }
 
     #[test]
     fn titles_name_the_connection() {

@@ -38,6 +38,8 @@ struct SetupArgs {
     #[arg(long = "set", value_name = "KEY=VALUE", value_parser = key_value)]
     settings: Vec<(String, String)>,
     /// A secret of the provider (password, key), kept in the credentials file, never in the config.
+    /// Other users of this computer can see command lines while they run: to avoid that, put
+    /// secrets in the environment variable CLOUDDROP_SECRETS as JSON, {"password": "…"}.
     #[arg(long = "secret", value_name = "KEY=VALUE", value_parser = key_value)]
     secrets: Vec<(String, String)>,
     #[arg(long, requires = "client_secret")]
@@ -335,6 +337,17 @@ fn paths_of(cmd: &Cmd) -> Vec<PathBuf> {
     }
 }
 
+/// Secrets from `CLOUDDROP_SECRETS`, a JSON object like `{"password": "…"}`: unlike a command
+/// line, the environment of a process is hidden from the computer's other users.
+fn secrets_from_env() -> Result<Vec<(String, String)>> {
+    let Ok(text) = std::env::var("CLOUDDROP_SECRETS") else {
+        return Ok(Vec::new());
+    };
+    serde_json::from_str::<std::collections::BTreeMap<String, String>>(&text)
+        .map(|m| m.into_iter().collect())
+        .map_err(|_| anyhow!("CLOUDDROP_SECRETS must be a JSON object of texts, like {{\"password\": \"…\"}}"))
+}
+
 /// Writes the selected connection's config, creates its folder and (unless `no_login`) signs in.
 async fn setup(a: SetupArgs, no_login: bool) -> Result<String> {
     let SetupArgs {
@@ -348,6 +361,8 @@ async fn setup(a: SetupArgs, no_login: bool) -> Result<String> {
         drive_folder,
         no_bookmark,
     } = a;
+    let mut secrets = secrets;
+    secrets.extend(secrets_from_env()?);
     let existing = Config::load().ok();
     let provider = match provider {
         Some(id) => {
@@ -524,8 +539,9 @@ async fn dispatch(connection: Option<String>, cmd: Cmd) -> Result<String> {
                     };
                     let how = if p == Provider::Proton { "Proton's CLI signs in" } else { how };
                     let verify = if p.caps().hash.is_none() { ", verifies by download" } else { "" };
+                    let own = if control::can_sign_in(&Config::load().unwrap_or_default(), p) { "" } else { ", needs your own client id in this build" };
                     let experimental = if p.info().experimental { ", experimental" } else { "" };
-                    format!("{:<10} {} ({how}{verify}{experimental})", p.as_str(), p.display_name())
+                    format!("{:<10} {} ({how}{verify}{experimental}{own})", p.as_str(), p.display_name())
                 })
                 .collect::<Vec<_>>()
                 .join("\n"))
@@ -896,6 +912,7 @@ fn status_json(conn: &Connection) -> Result<serde_json::Value> {
         "signed_in": control::signed_in(provider, &conn.data),
         "has_builtin_client": control::builtin_client().is_some(),
         "daemon": conn.live_status(),
+        "engine_error": control::engine_error(&conn.name),
         "files": states,
         "cloud_bytes": cloud_bytes,
         "cloud_only_bytes": cloud_only_bytes,
@@ -930,8 +947,11 @@ fn status(conn: &Connection, json: bool) -> Result<String> {
     let provider = ctx.cfg.provider;
     let signed_in = control::signed_in(provider, &conn.data);
     let daemon = conn.live_status();
+    let engine_error = control::engine_error(&conn.name);
     let activity = match &daemon {
         None if control::daemon_running() && !signed_in => "waiting for sign-in".to_string(),
+        None if engine_error.is_some() => format!("can't start: {}", engine_error.unwrap_or_default()),
+        None if control::daemon_running() => "starting".to_string(),
         None => format!("not running — {}", control::START_HINT),
         Some(s) => {
             let what = match s.phase {
@@ -943,6 +963,7 @@ fn status(conn: &Connection, json: bool) -> Result<String> {
                 Phase::Offline => format!("can't reach {}, retrying", provider.display_name()),
                 Phase::NeedsSignIn => "needs sign-in — clouddrop login".to_string(),
                 Phase::DriveFolderMissing => format!("{} folder missing", engine::short_name(provider)),
+                Phase::FolderMissing => "waiting for the folder".to_string(),
             };
             match &s.message {
                 Some(m) => format!("{what} ({m})"),

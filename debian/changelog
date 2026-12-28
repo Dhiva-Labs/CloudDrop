@@ -1,11 +1,15 @@
-clouddrop (0.3.2~resolute1) resolute; urgency=medium
+clouddrop (1.0.0~resolute1) resolute; urgency=medium
 
-  * New upstream release 0.3.2 (see CHANGELOG.md).
-  * Security updates for the libraries CloudDrop is built with, among them
-    SQLite and the SSH code behind SFTP.
+  * New upstream release 1.0.0, the first stable one (see CHANGELOG.md).
+  * Versions edited in the cloud are kept before a local edit replaces them.
+  * A missing folder (an unplugged drive) is waited for.
+  * Downloading back never replaces a file saved meanwhile.
+  * Uploads finish on slow connections.
+  * Security updates, in CloudDrop and in the libraries it is built with, among
+    them SQLite and the SSH code behind SFTP.
   * Built with Rust 1.101.0.
 
- -- Dhiva Labs <dhivakar1010@gmail.com>  Mon, 28 Dec 2026 21:30:00 +0530
+ -- Dhiva Labs <dhivakar1010@gmail.com>  Tue, 29 Dec 2026 10:00:00 +0530
 
 clouddrop (0.3.1~resolute1) resolute; urgency=medium
 

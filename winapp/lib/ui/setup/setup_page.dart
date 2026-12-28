@@ -308,7 +308,7 @@ class _ProviderPage extends StatelessWidget {
           groupValue: c.chosen.id,
           onChanged: (id) {
             for (final p in c.providers) {
-              if (p.id == id) c.choose(p);
+              if (p.id == id && p.available) c.choose(p);
             }
           },
           child: Column(
@@ -318,7 +318,7 @@ class _ProviderPage extends StatelessWidget {
                 _ProviderCard(
                   provider: p,
                   selected: p.id == c.chosen.id,
-                  onPressed: () => c.choose(p),
+                  onPressed: p.available ? () => c.choose(p) : null,
                 ),
                 const SizedBox(height: 8),
               ],
@@ -340,7 +340,7 @@ class _ProviderCard extends StatelessWidget {
 
   final CloudProvider provider;
   final bool selected;
-  final VoidCallback onPressed;
+  final VoidCallback? onPressed;
 
   @override
   Widget build(BuildContext context) {
@@ -401,7 +401,7 @@ class _ProviderCard extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(width: 12),
-                RadioButton<String>(value: p.id, semanticLabel: p.name),
+                RadioButton<String>(value: p.id, semanticLabel: p.name, enabled: p.available),
               ],
             ),
           );

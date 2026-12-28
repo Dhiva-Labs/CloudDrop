@@ -330,6 +330,16 @@ pub fn folder_in_use(folder: &Path, except: &str) -> Option<(Connection, PathBuf
 
 /// Refuses a folder another connection already uploads (or one around or inside it).
 pub fn check_folder(folder: &Path, except: &str) -> Result<()> {
+    // The sign-in and passwords are in these: they must never be uploaded.
+    let (config, data) = (config::base_config_path(), config::base_data_dir());
+    let holds_config = comparable(&config).starts_with(comparable(folder));
+    if holds_config || folders_overlap(folder, &data) {
+        bail!(
+            "{} can't be uploaded: CloudDrop keeps its settings and sign-in in {}. Pick another folder",
+            folder.display(),
+            if holds_config { config.display() } else { data.display() }
+        );
+    }
     if let Some((other, dir)) = folder_in_use(folder, except) {
         let what = if comparable(folder) == comparable(&dir) {
             "is"

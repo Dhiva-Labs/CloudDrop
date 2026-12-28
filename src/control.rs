@@ -31,6 +31,8 @@ pub enum Phase {
     NeedsSignIn,
     /// The top folder in Drive was trashed or deleted.
     DriveFolderMissing,
+    /// The local sync folder is gone (an unplugged drive); everything waits for it.
+    FolderMissing,
 }
 
 /// `message` while a free check downloads files to prove them (providers without a content
@@ -145,6 +147,9 @@ pub struct DaemonBeat {
     /// The connections whose engines run now.
     #[serde(default)]
     pub connections: Vec<String>,
+    /// Why the engine of a connection can't start (connection name → message).
+    #[serde(default)]
+    pub errors: std::collections::HashMap<String, String>,
 }
 
 impl DaemonBeat {
@@ -159,6 +164,11 @@ pub fn daemon_file() -> PathBuf {
 
 pub fn read_daemon() -> Option<DaemonBeat> {
     serde_json::from_slice(&std::fs::read(daemon_file()).ok()?).ok()
+}
+
+/// Why the running daemon can't start `connection`'s engine, if it can't.
+pub fn engine_error(connection: &str) -> Option<String> {
+    read_daemon().filter(DaemonBeat::is_live)?.errors.remove(connection)
 }
 
 pub fn write_daemon(beat: &DaemonBeat) -> Result<()> {
@@ -259,7 +269,7 @@ pub struct SetupParams {
 /// Writes the config (keeping other settings) and creates the folder.
 pub fn apply_setup(p: &SetupParams) -> Result<Config> {
     let path = config::config_path();
-    let mut cfg = Config::load_from(&path).unwrap_or_else(|_| new_config());
+    let mut cfg = config_to_change(&path)?;
     let (id, secret) = match &p.client {
         Some((id, secret)) => (id.trim().to_string(), secret.trim().to_string()),
         None => builtin_client()
@@ -332,7 +342,7 @@ pub fn bound_elsewhere(provider: Provider) -> Option<String> {
 /// provider's own section struct) and its secrets, after checking the form's required fields.
 pub fn apply_provider_setup(p: &ProviderSetup) -> Result<Config> {
     let path = config::config_path();
-    let mut cfg = Config::load_from(&path).unwrap_or_else(|_| new_config());
+    let mut cfg = config_to_change(&path)?;
     let (id, name) = (p.provider.as_str(), p.provider.display_name());
     let sync_dir = std::path::absolute(&p.sync_dir)?;
     crate::connections::check_folder(&sync_dir, &crate::connections::current().name)?;
@@ -380,6 +390,12 @@ pub fn apply_provider_setup(p: &ProviderSetup) -> Result<Config> {
     if !missing.is_empty() {
         bail!("{name} needs {}", missing.join(", "));
     }
+    if !can_sign_in(&cfg, p.provider) {
+        bail!(
+            "this build of CloudDrop has no {name} client id, so it can't sign in there. Register an app of your own \
+             (docs/PROVIDERS.md) and run `clouddrop setup --provider {id} --set client_id=…`, or use the snap or PPA build"
+        );
+    }
     cfg.validate()?;
     std::fs::create_dir_all(&cfg.sync_dir)
         .with_context(|| format!("cannot create {}", cfg.sync_dir.display()))?;
@@ -388,6 +404,25 @@ pub fn apply_provider_setup(p: &ProviderSetup) -> Result<Config> {
         crate::credentials::save(id, secrets)?;
     }
     Ok(cfg)
+}
+
+/// False for a provider with a browser sign-in whose app registration this build doesn't have
+/// (packages built without `packaging/oauth-client.env`) and the config doesn't name. Google
+/// has its own way: the setup asks for a key.
+pub fn can_sign_in(cfg: &Config, provider: Provider) -> bool {
+    !matches!(provider.info().sign_in, SignIn::OAuth(_)) || crate::oauth::client_id(cfg, provider).is_some()
+}
+
+/// The config to change: the one at `path`, or a new one. One that can't be read is kept beside
+/// it as config.toml.unreadable rather than lost.
+fn config_to_change(path: &Path) -> Result<Config> {
+    if path.exists()
+        && Config::load_from(path).is_err()
+    {
+        let aside = path.with_extension("toml.unreadable");
+        std::fs::copy(path, &aside).with_context(|| format!("cannot keep a copy of {}", path.display()))?;
+    }
+    Ok(Config::load_from(path).unwrap_or_else(|_| new_config()))
 }
 
 /// The settings of a connection set up now: the defaults, with the other connections' look.
@@ -513,8 +548,11 @@ pub fn providers_json() -> serde_json::Value {
                     })).collect::<Vec<_>>(),
                 }),
             };
+            // False: this build can't sign in there (no app registration in it or in the config).
+            let available = can_sign_in(&Config::load().unwrap_or_default(), p);
             serde_json::json!({
                 "id": info.id,
+                "available": available,
                 "name": info.name,
                 "verify_by_download": info.caps.hash.is_none(),
                 "web_links": has_web_links(p),
@@ -691,7 +729,7 @@ pub fn enable_at_login() -> Result<()> {
             std::fs::write(
                 &file,
                 "[Desktop Entry]\nType=Application\nName=CloudDrop\n\
-                 Comment=Uploads the CloudDrop folder to Google Drive\n\
+                 Comment=Uploads the CloudDrop folder to your cloud\n\
                  Exec=clouddrop.engine\nNoDisplay=true\n",
             )?;
             return Ok(());
@@ -879,7 +917,7 @@ pub fn set_autostart(enabled: bool, exec: &Path) -> Result<()> {
         &file,
         format!(
             "[Desktop Entry]\nType=Application\nName=CloudDrop\n\
-             Comment=Google Drive upload status in the top bar\n\
+             Comment=Upload status in the top bar\n\
              Exec=\"{}\" --tray\nIcon={APP_ID}\nTerminal=false\nNoDisplay=true\n\
              X-GNOME-Autostart-enabled=true\n",
             exec.display()
@@ -959,7 +997,7 @@ mod tests {
         let google = all.as_array().unwrap().iter().find(|p| p["id"] == "gdrive").unwrap();
         assert_eq!(
             *google,
-            serde_json::json!({"id": "gdrive", "name": "Google Drive", "verify_by_download": false,
+            serde_json::json!({"available": true, "id": "gdrive", "name": "Google Drive", "verify_by_download": false,
                                "web_links": true, "experimental": false, "sign_in": {"kind": "google"}})
         );
         assert_eq!(all.as_array().unwrap().len(), Provider::available().count());

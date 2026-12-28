@@ -1,7 +1,7 @@
 name: clouddrop
 title: CloudDrop
 base: core24
-version: '0.3.2'
+version: '1.0.0'
 summary: Upload a folder to Google Drive, OneDrive, Dropbox and more; free up space
 description: |
   Anything you put in ~/CloudDrop is uploaded to your cloud with the same
@@ -89,8 +89,13 @@ parts:
     override-build: |
       # The CloudDrop OAuth clients (Google's, and the OneDrive and Dropbox client
       # ids): not in git, written by packaging/set-oauth-client.sh before a store build.
+      # Without them the build stops, unless it says that it is meant to be without.
+      sh packaging/check-oauth-client.sh
       if [ -f packaging/oauth-client.env ]; then
+        # snapcraft traces this script into the build log (set -x): not these lines.
+        { set +x; } 2>/dev/null
         set -a; . packaging/oauth-client.env; set +a
+        set -x
       fi
       # Packaged builds never offer experimental providers (Proton Drive): docs/PROVIDERS.md.
       unset CLOUDDROP_EXPERIMENTAL_PROVIDERS

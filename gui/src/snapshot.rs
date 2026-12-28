@@ -27,6 +27,10 @@ pub struct Snapshot {
     /// The background service runs, but this connection's engine doesn't yet (it starts once
     /// the connection is set up and signed in, or again after a restart).
     pub engine_waiting: bool,
+    /// Why the engine can't start, when it can't.
+    pub engine_error: Option<String>,
+    /// Why config.toml can't be read, when it is there but can't.
+    pub config_error: Option<String>,
     pub cfg: Option<Config>,
     /// The configured provider (Google Drive when there is no config), for names and links.
     pub provider: Choice,
@@ -74,6 +78,8 @@ impl Snapshot {
             connection: conn.name.clone(),
             label: conn.label(cfg.as_ref()),
             engine_waiting: daemon.is_none() && control::daemon_running(),
+            engine_error: if daemon.is_none() { control::engine_error(&conn.name) } else { None },
+            config_error: conn.exists().then(|| conn.load().err().map(|e| format!("{e:#}"))).flatten(),
             signed_in: provider.signed_in_at(&conn.data),
             provider,
             daemon,
@@ -234,6 +240,16 @@ pub fn summarize(s: &Snapshot) -> Summary {
         fraction: None,
         speed: None,
     };
+    if let Some(why) = &s.config_error {
+        return mk(
+            "clouddrop-attention-symbolic",
+            "CloudDrop can't read its settings".into(),
+            why.clone(),
+            TrayIcon::Attention,
+            "Settings can't be read".into(),
+            None,
+        );
+    }
     if s.cfg.is_none() {
         return mk(
             "clouddrop-attention-symbolic",
@@ -263,6 +279,16 @@ pub fn summarize(s: &Snapshot) -> Summary {
         );
     }
     let Some(d) = &s.daemon else {
+        if let Some(why) = &s.engine_error {
+            return mk(
+                "clouddrop-attention-symbolic",
+                "CloudDrop can't start uploading".into(),
+                capitalize(why),
+                TrayIcon::Attention,
+                "Can't start".into(),
+                None,
+            );
+        }
         if s.engine_waiting {
             return mk(
                 "clouddrop-syncing-symbolic",
@@ -316,6 +342,14 @@ pub fn summarize(s: &Snapshot) -> Summary {
             capitalize(&message),
             TrayIcon::Attention,
             if p.is_google() { "Drive folder missing" } else { "Cloud folder missing" }.into(),
+            None,
+        ),
+        Phase::FolderMissing => mk(
+            "clouddrop-attention-symbolic",
+            "Your folder is missing".into(),
+            message,
+            TrayIcon::Attention,
+            "Folder missing".into(),
             None,
         ),
         Phase::Offline => mk(
@@ -484,6 +518,8 @@ mod tests {
             connection: "default".into(),
             label: "CloudDrop".into(),
             engine_waiting: false,
+            engine_error: None,
+            config_error: None,
             cfg: Some(Config {
                 client_id: "x.apps.googleusercontent.com".into(),
                 client_secret: "s".into(),
@@ -614,6 +650,22 @@ mod tests {
         let q = Quota { limit: Some(15), usage: 3, usage_in_drive: 2 };
         s.daemon.as_mut().unwrap().quota = Some(q);
         assert_eq!(s.quota(), Some(q));
+    }
+
+    #[test]
+    fn a_missing_folder_and_an_engine_that_cannot_start_say_what_to_do() {
+        let mut s = snap(Phase::FolderMissing);
+        s.daemon.as_mut().unwrap().message = Some("/media/usb is missing. Connect its drive.".into());
+        let sum = summarize(&s);
+        assert_eq!((sum.title.as_str(), sum.detail.as_str()), ("Your folder is missing", "/media/usb is missing. Connect its drive."));
+        s.daemon = None;
+        s.engine_waiting = true;
+        s.engine_error = Some("the database belongs to gdrive".into());
+        let sum = summarize(&s);
+        assert_eq!((sum.title.as_str(), sum.detail.as_str()), ("CloudDrop can't start uploading", "The database belongs to gdrive"));
+        s.cfg = None;
+        s.config_error = Some("invalid config".into());
+        assert_eq!(summarize(&s).action, None, "no setup over settings that can't be read");
     }
 
     #[test]

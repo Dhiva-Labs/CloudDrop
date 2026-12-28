@@ -184,6 +184,10 @@ pub async fn free_with(ctx: &Ctx, remote: &Remote, caps: &Capabilities, rels: &[
             continue;
         }
         let abs = ctx.abs(&e.path);
+        if util::behind_link(ctx.root(), &e.path) {
+            report.changed += 1; // the file is somewhere else: not ours to delete
+            continue;
+        }
         let path = abs.clone();
         let hashed = tokio::task::spawn_blocking(move || hash_file(&path, kind)).await?;
         let Ok((hash, meta)) = hashed else {
@@ -329,9 +333,14 @@ pub async fn restore_with(ctx: &Ctx, remote: &Remote, caps: &Capabilities, rels:
                         report.blocked.push(e.path.clone());
                         continue;
                     }
-                    let n = restore_file(ctx, remote, caps, e).await?;
-                    report.files += 1;
-                    report.bytes += n;
+                    let path = e.path.clone();
+                    match restore_file(ctx, remote, caps, e).await? {
+                        Some(n) => {
+                            report.files += 1;
+                            report.bytes += n;
+                        }
+                        None => report.blocked.push(path),
+                    }
                 }
             }
         }
@@ -360,7 +369,8 @@ pub async fn restore_with(ctx: &Ctx, remote: &Remote, caps: &Capabilities, rels:
     Ok(report)
 }
 
-async fn restore_file(ctx: &Ctx, remote: &Remote, caps: &Capabilities, mut e: Entry) -> Result<u64> {
+/// Bytes downloaded; None: another file appeared there meanwhile, and stays.
+async fn restore_file(ctx: &Ctx, remote: &Remote, caps: &Capabilities, mut e: Entry) -> Result<Option<u64>> {
     let provider = remote.provider();
     let id = e
         .drive_id
@@ -376,7 +386,7 @@ async fn restore_file(ctx: &Ctx, remote: &Remote, caps: &Capabilities, mut e: En
     reactivate_ancestors(ctx, &e.path)?;
 
     let tmp = dir.join(format!(".clouddrop-restore-{:016x}.part", rand::random::<u64>()));
-    let result: Result<u64> = async {
+    let result: Result<Option<u64>> = async {
         let mut out = tokio::fs::File::create(&tmp).await?;
         let (hash, n) = remote
             .download(&id, &mut out)
@@ -384,6 +394,9 @@ async fn restore_file(ctx: &Ctx, remote: &Remote, caps: &Capabilities, mut e: En
             .map_err(|err| anyhow!("download of {} failed: {}", e.path, describe(&err, provider)))?;
         if cloud.hash.as_ref().is_some_and(|c| c.kind == hash.kind && *c != hash) {
             bail!("download of {} was corrupted (checksum mismatch)", e.path);
+        }
+        if cloud.size.is_some_and(|s| s != n) {
+            bail!("download of {} was cut short", e.path);
         }
         // Recorded in the kind local files are hashed in for this provider.
         let kind = local_kind(caps);
@@ -401,6 +414,9 @@ async fn restore_file(ctx: &Ctx, remote: &Remote, caps: &Capabilities, mut e: En
         out.sync_all()?;
         drop(out);
 
+        if std::fs::symlink_metadata(&dest).is_ok() {
+            return Ok(None); // saved there during the download; the engine uploads it
+        }
         // Record first, then move into place: the daemon then sees a known, synced file.
         e.set_content_hash(Some(hash));
         e.cloud_size = Some(n as i64);
@@ -413,7 +429,14 @@ async fn restore_file(ctx: &Ctx, remote: &Remote, caps: &Capabilities, mut e: En
         // changes and is uploaded again.
         let uploaded_at = e.uploaded_at.take();
         ctx.db.put(&e)?;
-        if let Err(err) = std::fs::rename(&tmp, &dest) {
+        if let Err(err) = util::rename_new(&tmp, &dest) {
+            if err.kind() == std::io::ErrorKind::AlreadyExists {
+                e.requeue();
+                e.pin_prev = true;
+                e.set_local(None);
+                ctx.db.put(&e)?;
+                return Ok(None);
+            }
             e.state = State::CloudOnly;
             e.uploaded_at = uploaded_at;
             ctx.db.put(&e)?;
@@ -423,10 +446,10 @@ async fn restore_file(ctx: &Ctx, remote: &Remote, caps: &Capabilities, mut e: En
         if e.state == State::Synced {
             crate::store::platform().synced(&dest, &id, false);
         }
-        Ok(n)
+        Ok(Some(n))
     }
     .await;
-    if result.is_err() {
+    if !matches!(result, Ok(Some(_))) {
         let _ = std::fs::remove_file(&tmp);
     }
     result
@@ -448,10 +471,20 @@ pub fn cloud_only_children(ctx: &Ctx, rel: &str) -> Result<Vec<Entry>> {
 /// database to the configured provider. Used when the CloudDrop folder was permanently deleted
 /// from the cloud, and to switch to another provider (nothing is deleted in the old one).
 pub fn reset_cloud(ctx: &Ctx) -> Result<(usize, usize)> {
+    reset_cloud_with(ctx, crate::store::platform().as_ref())
+}
+
+/// [`reset_cloud`] where local copies are kept in `store`.
+pub fn reset_cloud_with(ctx: &Ctx, store: &dyn crate::store::LocalStore) -> Result<(usize, usize)> {
     let mut requeued = 0;
     let mut dropped = 0;
     for mut e in ctx.db.subtree("")? {
         if e.state == State::CloudOnly {
+            // Windows: its placeholder has no data and could never be opened again.
+            let abs = ctx.abs(&e.path);
+            if e.kind == Kind::File && store.is_dehydrated(&abs) {
+                let _ = std::fs::remove_file(&abs);
+            }
             ctx.db.delete(&e.path)?;
             dropped += 1;
             continue;

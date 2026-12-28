@@ -4,6 +4,7 @@ library;
 
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:math';
 
 import 'package:path/path.dart' as p;
 
@@ -113,16 +114,21 @@ CopyReport copyInto(
       report.problems.add("$name: a folder can't be copied into itself");
       continue;
     }
-    final unique = uniqueName(name, (c) {
-      if (reserved.contains(key(c))) return true;
-      return FileSystemEntity.typeSync(p.join(destDir, c), followLinks: false) !=
-          FileSystemEntityType.notFound;
-    });
-    reserved.add(key(unique));
-    try {
-      if (_copyTree(src, p.join(destDir, unique), report)) report.items++;
-    } on FileSystemException catch (e) {
-      report.problems.add('$name: ${e.osError?.message ?? e.message}');
+    while (true) {
+      final unique = uniqueName(name, (c) {
+        if (reserved.contains(key(c))) return true;
+        return FileSystemEntity.typeSync(p.join(destDir, c), followLinks: false) !=
+            FileSystemEntityType.notFound;
+      });
+      reserved.add(key(unique));
+      try {
+        if (_copyTree(src, p.join(destDir, unique), report)) report.items++;
+      } on PathExistsException {
+        continue; // taken during the copy: the next name
+      } on FileSystemException catch (e) {
+        report.problems.add('$name: ${e.osError?.message ?? e.message}');
+      }
+      break;
     }
   }
   return report;
@@ -137,6 +143,8 @@ Future<CopyReport> copyIntoAsync(
 }) => Isolate.run(
   () => copyInto(destDir, sources, reservedNames: reservedNames, caseInsensitive: caseInsensitive),
 );
+
+final _random = Random.secure();
 
 /// Returns false for things that are skipped (symlinks, sockets, ...).
 bool _copyTree(String src, String dest, CopyReport report) {
@@ -154,14 +162,16 @@ bool _copyTree(String src, String dest, CopyReport report) {
       }
       return true;
     case FileSystemEntityType.file:
-      final name = p.basename(dest);
-      final tmp = p.join(p.dirname(dest), '.clouddrop-copy-$pid-$name.part');
+      // Its own name for every copy: two at once (even of the same name) never share it.
+      final tmp = p.join(p.dirname(dest), '.clouddrop-copy-$pid-${_random.nextInt(1 << 32)}.part');
       try {
         final f = File(src);
         final modified = f.lastModifiedSync();
         final copied = f.copySync(tmp);
         copied.setLastModifiedSync(modified);
         final size = copied.lengthSync();
+        // Takes the name first (fails if it is taken): rename alone would replace a file.
+        File(dest).createSync(exclusive: true);
         copied.renameSync(dest);
         report.files++;
         report.bytes += size;

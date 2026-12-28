@@ -115,7 +115,14 @@ void main() {
       expect(await api.providers(), [CloudProvider.google]);
     });
 
-    test('setup --provider with --set and --secret; Google setup is unchanged', () async {
+    test('a cloud this build cannot sign in to says so', () {
+      final p = parseProviders('[{"id": "onedrive", "name": "OneDrive", "available": false}]').single;
+      expect(p.available, isFalse);
+      expect(p.description, contains('Not in this build'));
+      expect(parseProviders('[{"id": "onedrive", "name": "OneDrive"}]').single.available, isTrue);
+    });
+
+    test('setup --provider with --set and secrets in the environment; Google setup is unchanged', () async {
       await api.setup(
         folder: '/home/me/CloudDrop',
         driveFolder: 'CloudDrop',
@@ -133,9 +140,8 @@ void main() {
         'url=https://nas/dav',
         '--set',
         'user=me',
-        '--secret',
-        'password=p=w d',
       ]);
+      expect(runner.envs.last, {'CLOUDDROP_SECRETS': '{"password":"p=w d"}'});
       await api.setup(folder: '/home/me/CloudDrop', driveFolder: 'CloudDrop');
       expect(runner.calls.last, [
         'setup',

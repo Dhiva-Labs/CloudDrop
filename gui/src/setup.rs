@@ -410,7 +410,7 @@ fn provider_page(cx: &Rc<Cx>, key: Option<adw::NavigationPage>, folder: adw::Nav
         row_box.append(&gtk::Image::builder().icon_name(c.icon).pixel_size(32).valign(gtk::Align::Center).build());
         row_box.append(&text);
         row_box.append(&check);
-        let row = gtk::ListBoxRow::builder().child(&row_box).activatable(true).build();
+        let row = gtk::ListBoxRow::builder().child(&row_box).activatable(true).sensitive(c.available).build();
         row.update_property(&[gtk::accessible::Property::Label(&c.name)]);
         checks.push(check.clone());
         {
@@ -616,7 +616,7 @@ fn folder_page(cx: &Rc<Cx>) -> adw::NavigationPage {
     let adding = st.borrow().adding;
     let folder_row = adw::ActionRow::builder()
         .title(if adding { "Folder to upload" } else { "CloudDrop folder" })
-        .subtitle(ui::pretty_path(&st.borrow().folder))
+        .subtitle(ui::esc(&ui::pretty_path(&st.borrow().folder)))
         .build();
     folder_row.add_prefix(&gtk::Image::from_icon_name("folder-symbolic"));
     let change = gtk::Button::builder()
@@ -655,7 +655,7 @@ fn folder_page(cx: &Rc<Cx>) -> adw::NavigationPage {
                 if let Ok(f) = res
                     && let Some(p) = f.path()
                 {
-                    folder_row.set_subtitle(&ui::pretty_path(&p));
+                    folder_row.set_subtitle(&ui::esc(&ui::pretty_path(&p)));
                     // A new connection's cloud folder follows its folder's name until edited.
                     if adding && drive_row.text().trim() == cloud_folder_for(&st.borrow().folder) {
                         drive_row.set_text(&cloud_folder_for(&p));

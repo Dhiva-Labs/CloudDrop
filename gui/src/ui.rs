@@ -140,6 +140,7 @@ pub fn file_uri(p: &Path) -> String {
 
 pub fn toast(overlay: &adw::ToastOverlay, text: &str) {
     let t = adw::Toast::new(text);
+    t.set_use_markup(false); // file names and errors may hold & and <
     t.set_timeout(5);
     overlay.add_toast(t);
 }

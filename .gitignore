@@ -12,4 +12,5 @@
 /debian/debhelper-build-stamp
 __pycache__/
 /packaging/oauth-client.env
+/packaging/without-oauth-client
 /dist

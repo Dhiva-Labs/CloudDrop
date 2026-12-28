@@ -2,6 +2,7 @@ use crate::remote::{ContentHash, HashKind, Provider};
 use crate::util::{LocalMeta, now_ms};
 use anyhow::{Result, bail};
 use rusqlite::{Connection, OptionalExtension, Row, params};
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -246,6 +247,21 @@ fn migrate(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// A database written by a newer CloudDrop may mean things this version doesn't know.
+fn refuse_newer(conn: &Connection) -> Result<()> {
+    let has_meta = conn.prepare("SELECT 1 FROM sqlite_master WHERE name = 'meta'")?.exists([])?;
+    if !has_meta {
+        return Ok(());
+    }
+    let version: Option<String> =
+        conn.query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| r.get(0)).optional()?;
+    let number = |v: &str| v.parse::<u32>().unwrap_or(0);
+    if version.is_some_and(|v| number(&v) > number(SCHEMA_VERSION)) {
+        bail!("CloudDrop's list of files was written by a newer version of CloudDrop; install that version or a later one");
+    }
+    Ok(())
+}
+
 pub const SCHEMA_VERSION: &str = "3";
 
 const COLS: &str = "path, kind, state, drive_id, cloud_name, cloud_parent, md5, cloud_size, \
@@ -276,6 +292,7 @@ impl Db {
         conn.busy_timeout(std::time::Duration::from_secs(10))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
+        refuse_newer(&conn)?;
         conn.execute_batch(SCHEMA)?;
         migrate(&conn)?;
         let db = Db {
@@ -426,10 +443,11 @@ impl Db {
             &format!(
                 "SELECT {COLS} FROM entries \
                  WHERE (state = 'pending' OR (state = 'cloud_only' AND move_pending = 1)) \
-                   AND (retry_at IS NULL OR retry_at <= ?1) \
+                   AND (retry_at IS NULL OR retry_at <= ?1 OR retry_at > ?1 + ?3) \
                  ORDER BY kind = 'dir' DESC, length(path), path LIMIT ?2"
             ),
-            params![now, limit as i64],
+            // No wait is longer than a day: a later time was set while the clock was wrong.
+            params![now, limit as i64, 25 * 3600 * 1000],
         )
     }
 
@@ -514,6 +532,24 @@ impl Db {
         )?;
         let rows = stmt.query_map([parent_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Cloud ids of the entries placed directly inside the cloud folder `parent_id`, except `path`'s.
+    pub fn cloud_ids_in(&self, parent_id: &str, path: &str) -> Result<HashSet<String>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT drive_id FROM entries WHERE cloud_parent = ?1 AND path <> ?2 AND drive_id IS NOT NULL",
+        )?;
+        let rows = stmt.query_map([parent_id, path], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Some entry is (or was, when last looked) in the local folder.
+    pub fn has_local_entries(&self) -> Result<bool> {
+        Ok(self
+            .conn()
+            .prepare("SELECT 1 FROM entries WHERE state <> 'cloud_only' LIMIT 1")?
+            .exists([])?)
     }
 
     /// Something was uploaded: some entry has a cloud id.
@@ -730,15 +766,16 @@ impl Db {
     }
 
     /// Uploaded files whose upload and last local change are both at or before `cutoff_ms`.
-    pub fn free_candidates(&self, cutoff_ms: i64, limit: usize) -> Result<Vec<Entry>> {
+    /// Oldest first, `limit` of them after the first `offset`.
+    pub fn free_candidates(&self, cutoff_ms: i64, limit: usize, offset: usize) -> Result<Vec<Entry>> {
         self.query(
             &format!(
                 "SELECT {COLS} FROM entries WHERE kind = 'file' AND state = 'synced' \
                    AND uploaded_at IS NOT NULL AND uploaded_at <= ?1 \
                    AND (local_mtime_ns IS NULL OR local_mtime_ns <= ?1 * 1000000) \
-                 ORDER BY uploaded_at LIMIT ?2"
+                 ORDER BY uploaded_at, path LIMIT ?2 OFFSET ?3"
             ),
-            params![cutoff_ms, limit as i64],
+            params![cutoff_ms, limit as i64, offset as i64],
         )
     }
 
