@@ -103,7 +103,7 @@ pub struct NotSignedIn;
 
 impl TokenSource for NotSignedIn {
     fn token(&self) -> BoxFuture<'_, RemoteResult<String>> {
-        Box::pin(async { Err(RemoteError::Auth("Dropbox sign-in isn't available in this build yet".into())) })
+        Box::pin(async { Err(RemoteError::Auth("this build of CloudDrop can't sign in to Dropbox; the saved sign-in is kept for one that can".into())) })
     }
 
     fn refresh(&self) -> BoxFuture<'_, RemoteResult<String>> {

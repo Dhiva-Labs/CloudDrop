@@ -31,6 +31,8 @@ released; its changes are here.)
   build can't sign in to, which are greyed out in the setup assistant.
 - **Stricter checks** in the sign-in, the setup and the handling of files, and access to
   CloudDrop's own data for your user only.
+- **Snap**: signing in to Google Drive, OneDrive and Dropbox is built in again; the last 0.3.1
+  snap (revision 4) came without it. Sign-ins from before continue by themselves.
 - **Updated libraries**, with fixes for known security problems in SQLite (the local list of
   files), the SSH code behind SFTP, the code that reads JSON and web addresses, and the
   D-Bus code behind the top-bar icon and notifications. The snap and the Debian package are

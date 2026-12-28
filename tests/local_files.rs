@@ -6,6 +6,7 @@ mod common;
 mod fsops;
 
 use clouddrop::actions;
+#[cfg(unix)]
 use clouddrop::config::Config;
 use clouddrop::db::{Db, State};
 use common::{Harness, read};
@@ -268,4 +269,29 @@ fn secrets_can_come_from_the_environment() {
     assert!(out.0, "{out:?}");
     let saved = std::fs::read_to_string(t.path().join("data/credentials.json")).unwrap();
     assert!(saved.contains("p=1"), "{saved}");
+}
+
+/// packaging/check-oauth-client.sh, which the snap build runs, with made-up client files.
+#[cfg(unix)]
+#[test]
+fn a_store_build_without_its_clients_stops() {
+    let t = tempfile::tempdir().unwrap();
+    std::fs::create_dir(t.path().join("packaging")).unwrap();
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/packaging/check-oauth-client.sh");
+    let env_file = t.path().join("packaging/oauth-client.env");
+    let check = |on_purpose: &str| {
+        run(Command::new("sh").arg(script).current_dir(t.path()).env("CLOUDDROP_WITHOUT_OAUTH_CLIENT", on_purpose))
+    };
+    let out = check("");
+    assert!(!out.0 && out.1.contains("there is no packaging/oauth-client.env"), "{out:?}");
+    assert!(check("1").0);
+    std::fs::write(&env_file, "CLOUDDROP_CLIENT_ID=id-1\nCLOUDDROP_CLIENT_SECRET=hush\nCLOUDDROP_OAUTH_CLIENTS=dropbox=,onedrive=two\n").unwrap();
+    let out = check("");
+    assert!(!out.0 && out.1.contains("no client for: dropbox\n"), "{out:?}");
+    assert!(!out.1.contains("hush") && !out.1.contains("id-1"), "{out:?}");
+    std::fs::write(&env_file, "CLOUDDROP_CLIENT_ID=id-1\nCLOUDDROP_CLIENT_SECRET=hush\nCLOUDDROP_OAUTH_CLIENTS=dropbox=one,onedrive=two\n").unwrap();
+    assert_eq!(check(""), (true, String::new()));
+    std::fs::remove_file(&env_file).unwrap();
+    std::fs::write(t.path().join("packaging/without-oauth-client"), "").unwrap();
+    assert!(check("").0);
 }

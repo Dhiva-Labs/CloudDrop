@@ -245,7 +245,8 @@ client_id`, `[dropbox] app_key`), for example with
 To build with clients compiled in (as the PPA, snap and Store builds do), save them
 before building with `packaging/set-oauth-client.sh client_secret_….json` and
 `packaging/set-oauth-client.sh --onedrive CLIENT_ID --dropbox APP_KEY`; the file they
-write is gitignored.
+write is gitignored. A snap build stops when they are missing; for one without them, create the
+empty file `packaging/without-oauth-client`.
 
 From a terminal instead of the assistant:
 

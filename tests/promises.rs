@@ -12,6 +12,7 @@ use clouddrop::onedrive::OneDrive;
 use clouddrop::proton::Proton;
 use clouddrop::remote::{Provider, Remote, RemoteMeta, RemoteResult, TokenSource, UploadStatus};
 use clouddrop::s3::{S3, S3Config};
+#[cfg(unix)]
 use clouddrop::sftp::{Secrets, Sftp};
 use clouddrop::webdav::{self, WebDav, WebDavConfig};
 use common::{Harness, mega_mock, onedrive_mock, s3_mock, webdav_mock};
@@ -76,6 +77,7 @@ fn s3_dump(m: &s3_mock::Shared) -> Vec<(String, String)> {
 fn dav_holds(m: &webdav_mock::Shared, what: &[u8]) -> bool {
     m.lock().unwrap().nodes.values().any(|n| matches!(n, webdav_mock::Node::File { content, .. } if content == what))
 }
+#[cfg(unix)]
 fn disk(dir: &Path) -> Vec<(String, String)> {
     let mut out = vec![];
     for e in std::fs::read_dir(dir).unwrap().flatten() {
@@ -215,7 +217,9 @@ async fn drive_cloud_edit_is_pinned_before_a_local_edit_replaces_it() {
 #[cfg(unix)]
 #[tokio::test]
 async fn sftp_cloud_edit_survives_a_local_edit() {
-    let sshd = common::sftp_mock::Sshd::start().expect("needs sshd");
+    let Some(sshd) = common::sftp_mock::Sshd::start() else {
+        return; // it said why
+    };
     let mut h = Harness::new().await;
     h.use_client(Arc::new(Remote::Sftp(Sftp::new(sshd.config(sshd.port), Secrets::default(), None))));
     h.write("a.txt", "one");
@@ -264,7 +268,9 @@ async fn s3_reusing_a_renamed_folders_name_keeps_cloud_only_files() {
 #[cfg(unix)]
 #[tokio::test]
 async fn sftp_reusing_a_renamed_folders_name_keeps_cloud_only_files() {
-    let sshd = common::sftp_mock::Sshd::start().expect("needs sshd");
+    let Some(sshd) = common::sftp_mock::Sshd::start() else {
+        return; // it said why
+    };
     let mut h = Harness::new().await;
     h.use_client(Arc::new(Remote::Sftp(Sftp::new(sshd.config(sshd.port), Secrets::default(), None))));
     reuse_folder_name(&mut h).await;
@@ -305,7 +311,9 @@ async fn s3_rename_then_new_file_under_the_old_name() {
 #[cfg(unix)]
 #[tokio::test]
 async fn sftp_rename_then_new_file_under_the_old_name() {
-    let sshd = common::sftp_mock::Sshd::start().expect("needs sshd");
+    let Some(sshd) = common::sftp_mock::Sshd::start() else {
+        return; // it said why
+    };
     let mut h = Harness::new().await;
     h.use_client(Arc::new(Remote::Sftp(Sftp::new(sshd.config(sshd.port), Secrets::default(), None))));
     h.write("a.txt", "OLD CONTENT");
@@ -444,7 +452,9 @@ async fn mega_a_failed_lookup_is_not_nothing_there() {
 #[cfg(unix)]
 #[tokio::test]
 async fn sftp_long_names_can_be_kept_aside() {
-    let sshd = common::sftp_mock::Sshd::start().expect("needs sshd");
+    let Some(sshd) = common::sftp_mock::Sshd::start() else {
+        return; // it said why
+    };
     let r = Remote::Sftp(Sftp::new(sshd.config(sshd.port), Secrets::default(), None));
     let top = r.create_folder("CloudDrop", "").await.unwrap().id;
     let f = put(&r, None, &format!("{}.txt", "n".repeat(240)), &top, b"old").await;
@@ -496,4 +506,59 @@ async fn a_slow_but_moving_chunk_upload_is_not_cut_off() {
     let t = std::time::Instant::now();
     let got = r.put_chunk(&s, Bytes::from(vec![1u8; len]), 0, len as u64).await;
     assert!(got.is_ok(), "after {:?}: {got:?}", t.elapsed());
+}
+
+// ---------- a build without CloudDrop's own app registrations, then one with them ----------
+
+/// Such a build must leave the sign-in alone, so the next one carries on without a new one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_survives_a_build_that_cannot_use_it() {
+    use clouddrop::auth::{Token, save_token};
+    use clouddrop::oauth::{OAuthClient, TokenFile, app, client_id};
+    use clouddrop::{control, daemon};
+    let m = onedrive_mock::start().await;
+    let (graph, base) = { let s = m.lock().unwrap(); (s.graph_base(), s.base.clone()) };
+    let mut h = Harness::new().await;
+    h.cfg.provider = Provider::OneDrive;
+    if client_id(&h.cfg, Provider::OneDrive).is_some() {
+        return; // these tests were built with the registrations
+    }
+    // Signed in weeks ago with a build that had them; the access token is long expired.
+    let file = h.data.join("token-onedrive.json");
+    save_token(&file, &Token { access_token: "old".into(), refresh_token: "good-refresh".into(), expires_at: 1 }).unwrap();
+    let saved = std::fs::read(&file).unwrap();
+    h.write("a.txt", "a");
+
+    // The build without: it asks for a sign-in and changes nothing.
+    h.use_client(clouddrop::remote_for(&h.cfg, h.token_path()));
+    h.start();
+    h.wait("sign-in needed", |h| control::read_status(&h.data).is_some_and(|s| s.phase == control::Phase::NeedsSignIn)).await;
+    h.stop().await;
+    assert_eq!(std::fs::read(&file).unwrap(), saved);
+    assert!(control::signed_in(Provider::OneDrive, &h.data), "still signed in");
+
+    // The next one has them.
+    let mut client = OAuthClient::new(app(Provider::OneDrive).unwrap(), "built-in");
+    client.token_url = format!("{base}/token");
+    let http = clouddrop::drive::http_client();
+    let tokens = Arc::new(TokenFile::new(http.clone(), &client, file));
+    h.use_client(Arc::new(Remote::OneDrive(OneDrive::new(http, &graph, tokens))));
+    let conn = clouddrop::connections::Connection { name: "default".into(), config: h.data.join("none"), data: h.data.clone() };
+    assert!(daemon::ready(&conn, &h.cfg), "its engine starts by itself");
+    h.start();
+    h.wait("the upload, without a new sign-in", |h| h.state("a.txt") == Some(State::Synced)).await;
+    h.stop().await;
+}
+
+/// Google's client is written to the config at sign-in, so it doesn't depend on the build.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_google_sign_in_does_not_depend_on_the_build() {
+    let mut h = Harness::new().await; // an expired token, the client in the config
+    h.write("a.txt", "a");
+    h.start();
+    h.wait("upload", |h| h.state("a.txt") == Some(State::Synced)).await;
+    h.stop().await;
+    let forms = h.mock.lock().unwrap().token_forms.clone();
+    assert!(forms.iter().all(|f| f["client_id"] == "cid" && f["client_secret"] == "secret"), "{forms:?}");
+    assert_eq!(forms[0]["grant_type"], "refresh_token");
 }

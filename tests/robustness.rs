@@ -4,22 +4,27 @@
 mod common;
 
 use clouddrop::actions;
+#[cfg(unix)]
 use clouddrop::control::{Phase, read_status};
 use clouddrop::db::State;
 use clouddrop::remote::Capabilities;
 use common::{Harness, drive_caps, read};
 use std::time::{Duration, SystemTime};
 
+#[cfg(unix)]
 fn phase(h: &Harness) -> Option<Phase> {
     read_status(&h.data).map(|s| s.phase)
 }
 
+#[cfg(unix)]
 fn states(h: &Harness) -> Vec<(String, State)> {
     h.db.subtree("").unwrap().into_iter().map(|e| (e.path, e.state)).collect()
 }
 
 // ---------- the folder itself ----------
 
+// Windows can't rename a folder that is being watched (and there the engine starts anew).
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_missing_folder_is_waited_for_not_read_as_emptied() {
     let mut h = Harness::new().await;
