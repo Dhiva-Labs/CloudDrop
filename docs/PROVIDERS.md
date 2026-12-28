@@ -1,6 +1,6 @@
 # More clouds than Google Drive
 
-Status (0.3.1): **OneDrive, Dropbox, WebDAV, Nextcloud, S3-compatible storage, SFTP and MEGA are
+Status (0.3.2): **OneDrive, Dropbox, WebDAV, Nextcloud, S3-compatible storage, SFTP and MEGA are
 built** and tested against fake servers (SFTP against a real OpenSSH). **OneDrive and Dropbox** have
 also been tried with real accounts (a personal OneDrive), and the snap and PPA (and the Microsoft
 Store, from its next update) carry CloudDrop's own app registrations for both, so they sign in out

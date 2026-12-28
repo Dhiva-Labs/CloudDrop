@@ -1,6 +1,6 @@
 [package]
 name = "clouddrop-gui"
-version = "0.3.1"
+version = "0.3.2"
 edition = "2024"
 description = "CloudDrop desktop app: setup, files, activity and top-bar icon"
 
@@ -15,7 +15,7 @@ async-channel = "2.5.0"
 clouddrop = { path = ".." }
 clouddrop-tray = { path = "../tray" }
 gtk = { version = "0.11.5", package = "gtk4", features = ["v4_12"] }
-rusqlite = "0.40.2"
+rusqlite = "0.44.0"
 serde_json = "1.0.154"
 toml = "1.1.8"
 tokio = { version = "1.53.2", features = ["rt-multi-thread", "time", "macros", "process", "io-util"] }

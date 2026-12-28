@@ -1,7 +1,7 @@
 name: clouddrop
 title: CloudDrop
 base: core24
-version: '0.3.1'
+version: '0.3.2'
 summary: Upload a folder to Google Drive, OneDrive, Dropbox and more; free up space
 description: |
   Anything you put in ~/CloudDrop is uploaded to your cloud with the same
@@ -95,7 +95,7 @@ parts:
       # Packaged builds never offer experimental providers (Proton Drive): docs/PROVIDERS.md.
       unset CLOUDDROP_EXPERIMENTAL_PROVIDERS
       export RUSTUP_HOME="$CRAFT_PART_BUILD/.rustup" CARGO_HOME="$CRAFT_PART_BUILD/.cargo"
-      export RUSTUP_TOOLCHAIN=1.97.1
+      export RUSTUP_TOOLCHAIN=1.101.0
       curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "$RUSTUP_TOOLCHAIN" --no-modify-path
       "$CARGO_HOME/bin/cargo" build --release --locked -p clouddrop -p clouddrop-gui
       install -Dm755 target/release/clouddrop "$CRAFT_PART_INSTALL/bin/clouddrop"
