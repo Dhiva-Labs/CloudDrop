@@ -3,7 +3,7 @@ Vendored build inputs for the Ubuntu PPA source package
 
 Launchpad's PPA builders have no network access, so the source package carries:
 
-rustc / cargo / rust-std 1.97.1, for each architecture the package is built on:
+rustc / cargo / rust-std 1.101.0, for each architecture the package is built on:
     x86_64-unknown-linux-gnu   (amd64)
     aarch64-unknown-linux-gnu  (arm64)
     The official standalone component tarballs from

@@ -6,7 +6,7 @@
 # The toolchain is the one for the machine that builds (amd64 or arm64); the
 # crates are the same for both.
 include /usr/share/dpkg/architecture.mk
-RUST_VERSION := 1.97.1
+RUST_VERSION := 1.101.0
 VERSION := $(shell sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 RUST_TRIPLE := $(DEB_HOST_GNU_CPU)-unknown-linux-gnu
 VENDOR := $(CURDIR)/packaging/vendor
