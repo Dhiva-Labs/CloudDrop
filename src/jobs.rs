@@ -12,6 +12,7 @@
 use crate::db::{Entry, Kind};
 use crate::remote::{Capabilities, ContentHash, HashKind, Remote, RemoteError, RemoteMeta, RemoteResult, UploadStatus};
 use crate::util::LocalMeta;
+use std::collections::HashSet;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -34,6 +35,10 @@ pub struct JobSpec {
     pub caps: Capabilities,
     /// Where verify-by-download keeps its temporary file.
     pub tmp_dir: PathBuf,
+    /// Cloud ids in the target folder that belong to other entries.
+    pub others: HashSet<String>,
+    /// What the cloud held when its version was last kept (see [`JobEvent::Kept`]).
+    pub kept: Option<String>,
 }
 
 #[derive(Debug)]
@@ -54,6 +59,8 @@ pub struct JobDone {
     /// uploading.
     pub content_ok: bool,
     pub uploaded_bytes: u64,
+    /// The provider says the uploaded file is in the trash (its folder is).
+    pub trashed: bool,
 }
 
 #[derive(Debug)]
@@ -82,6 +89,8 @@ pub enum FreeSkip {
 pub enum JobEvent {
     /// An upload session was opened for content with this hash (its value).
     Session { id: u64, url: String, md5: String },
+    /// The version of the cloud file `cloud_id` that held `held` is kept, so replacing it is safe.
+    Kept { cloud_id: String, held: String },
     /// Account storage: (limit, usage, usage in Drive).
     Quota(Option<u64>, u64, u64),
     /// Bytes of a file upload Drive has confirmed so far.
@@ -110,12 +119,22 @@ pub fn local_kind(caps: &Capabilities) -> HashKind {
     caps.hash.unwrap_or(HashKind::Sha256)
 }
 
+/// The cloud file still holds what a Windows placeholder of `size` bytes stands for (`known`: the
+/// hash recorded when it was uploaded). Another version would arrive cut off at the old size.
+pub fn placeholder_is_current(now: &RemoteMeta, known: Option<&ContentHash>, size: u64) -> bool {
+    let edited = matches!((&now.hash, known), (Some(a), Some(b)) if a.kind == b.kind && a != b);
+    !now.trashed && !edited && now.size.is_none_or(|s| s == size)
+}
+
 /// Hashes a file in `kind`: (hash, metadata before reading).
 pub fn hash_file(path: &Path, kind: HashKind) -> std::io::Result<(ContentHash, LocalMeta)> {
     let mut f = std::fs::File::open(path)?;
     let meta = LocalMeta::of_file(&f)?;
     Ok((crate::hash::hash_reader(kind, &mut f)?, meta))
 }
+
+/// The largest cloud file downloaded to see whether it was edited there.
+const COMPARE_MAX: u64 = 8 * 1024 * 1024;
 
 const VERIFY_PREFIX: &str = ".clouddrop-verify-";
 
@@ -195,6 +214,7 @@ fn done_meta(spec: &JobSpec, id: String, before: Option<&str>) -> JobDone {
         local: None,
         content_ok: true,
         uploaded_bytes: 0,
+        trashed: false,
     }
 }
 
@@ -282,7 +302,7 @@ async fn dir_job(spec: &JobSpec, remote: &Remote) -> JobOutcome {
             .find_child(&spec.name, &spec.parent_id, true)
             .await?
             .into_iter()
-            .next()
+            .find(|m| !spec.others.contains(&m.id))
         {
             return Ok(existing.id);
         }
@@ -295,9 +315,17 @@ async fn dir_job(spec: &JobSpec, remote: &Remote) -> JobOutcome {
     }
 }
 
+/// Windows: opened by a program that doesn't share it (sharing or lock violation). It can be
+/// read once that program closes it.
+fn in_use(e: &std::io::Error) -> bool {
+    cfg!(windows) && matches!(e.raw_os_error(), Some(32 | 33))
+}
+
 fn io_failure(e: std::io::Error, what: &str) -> JobOutcome {
     if e.kind() == std::io::ErrorKind::NotFound {
         JobOutcome::Vanished
+    } else if in_use(&e) {
+        JobOutcome::Failed(RemoteError::Transient("another program has the file open".into()))
     } else {
         JobOutcome::Failed(RemoteError::Permanent(format!("cannot {what}: {e}")))
     }
@@ -346,6 +374,7 @@ async fn file_job(spec: &JobSpec, remote: &Remote, tx: &UnboundedSender<JobEvent
             size: Some(cloud_size.unwrap_or(size) as i64),
             local: Some(local),
             uploaded_bytes: uploaded,
+            trashed: meta.is_some_and(|m| m.trashed),
         }
     };
 
@@ -367,10 +396,18 @@ async fn file_job(spec: &JobSpec, remote: &Remote, tx: &UnboundedSender<JobEvent
     if let Some(id) = drive_id.clone() {
         match remote.get(&id).await {
             Ok(m) if !m.trashed => {
-                if e.pin_prev
-                    && let Err(err) = remote.keep_version(&id).await
-                {
-                    return JobOutcome::Failed(err);
+                let held = format!("{:?} {:?}", m.hash, m.size);
+                if spec.kept.as_ref() != Some(&held) {
+                    let keep = match changed_in_cloud(remote, spec, &m, &hash).await {
+                        Ok(changed) => e.pin_prev || changed,
+                        Err(err) => return JobOutcome::Failed(err),
+                    };
+                    if keep {
+                        if let Err(err) = remote.keep_version(&id).await {
+                            return JobOutcome::Failed(err);
+                        }
+                        let _ = tx.send(JobEvent::Kept { cloud_id: id.clone(), held });
+                    }
                 }
             }
             Ok(_) | Err(RemoteError::NotFound) => drive_id = None,
@@ -384,7 +421,7 @@ async fn file_job(spec: &JobSpec, remote: &Remote, tx: &UnboundedSender<JobEvent
             Ok(found) => found,
             Err(err) => return JobOutcome::Failed(err),
         };
-        for m in &found {
+        for m in found.iter().filter(|m| !spec.others.contains(&m.id)) {
             match proven(remote, caps, m, &hash, size, &spec.tmp_dir).await {
                 Ok(true) => return JobOutcome::Done(done(m.id.clone(), Some(m), 0)),
                 Ok(false) | Err(RemoteError::NotFound) => {}
@@ -453,6 +490,31 @@ async fn file_job(spec: &JobSpec, remote: &Remote, tx: &UnboundedSender<JobEvent
     JobOutcome::Failed(RemoteError::Transient("upload session keeps expiring".into()))
 }
 
+/// Whether the cloud holds something else than what was last uploaded (someone edited it there),
+/// and not `new` already: replacing it needs a kept version first.
+/// Where the provider reports no hash and the size is the same, a small file is downloaded to see.
+async fn changed_in_cloud(remote: &Remote, spec: &JobSpec, now: &RemoteMeta, new: &ContentHash) -> RemoteResult<bool> {
+    let e = &spec.entry;
+    let old = match (&now.hash, e.content_hash()) {
+        (Some(h), Some(old)) if h.kind == old.kind => return Ok(*h != old && h != new),
+        (_, old) => old,
+    };
+    if now.size.map(|s| s as i64) != e.cloud_size {
+        return Ok(true);
+    }
+    match (old, now.size) {
+        (Some(old), Some(size)) if size <= COMPARE_MAX => {
+            match cloud_copy_matches(remote, &now.id, &old, size, &spec.tmp_dir).await {
+                Ok(same) => Ok(!same),
+                // No room to compare: keep it to be safe.
+                Err(RemoteError::Permanent(_)) => Ok(true),
+                Err(err) => Err(err),
+            }
+        }
+        _ => Ok(false),
+    }
+}
+
 async fn finish(
     remote: &Remote,
     caps: &Capabilities,
@@ -503,7 +565,7 @@ async fn send_chunks(
                 return Ok(m);
             }
             UploadStatus::Next(next) => {
-                if next <= offset && want > 0 {
+                if next <= offset {
                     stalls += 1;
                     if stalls >= 3 {
                         return Err(RemoteError::Transient("upload is not progressing".into()));

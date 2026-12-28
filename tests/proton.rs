@@ -149,11 +149,11 @@ async fn keep_version_then_new_revision() {
     r.keep_version(&f.id).await.unwrap();
     r.keep_version(&f.id).await.unwrap();
     let new = content(2000, 4);
-    // New content for the file keeps its id (a new revision), even if the name passed differs.
-    let g = upload(&r, Some(&f.id), "ignored.pdf", &root, &new).await;
-    assert_eq!((g.id.as_str(), g.name.as_str(), g.size), (f.id.as_str(), "report.pdf", Some(2000)));
+    // New content for the file keeps its id (a new revision); a new name is given first.
+    let g = upload(&r, Some(&f.id), "renamed.pdf", &root, &new).await;
+    assert_eq!((g.id.as_str(), g.name.as_str(), g.size), (f.id.as_str(), "renamed.pdf", Some(2000)));
     assert_eq!(download(&r, &f.id, s.data.as_path()).await, new);
-    assert_eq!(r.find_child("report.pdf", &root, false).await.unwrap(), vec![g]);
+    assert_eq!(r.find_child("renamed.pdf", &root, false).await.unwrap(), vec![g]);
     let copies: Vec<String> = s
         .fake
         .calls()

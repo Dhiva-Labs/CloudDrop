@@ -248,17 +248,22 @@ impl Proton {
         }
     }
 
+    /// "<stem> (replaced YYYY-MM-DD).<ext>" for `name`, numbered when `parent` has that already.
+    async fn free_replaced_name(&self, name: &str, parent: &str) -> RemoteResult<String> {
+        let taken: Vec<String> = self.children(parent).await?.into_iter().map(|m| m.name).collect();
+        let base = crate::onedrive::replaced_name(name, &crate::onedrive::utc_date(SystemTime::now()));
+        Ok((1..)
+            .map(|n| if n == 1 { base.clone() } else { numbered(&base, n) })
+            .find(|n| !taken.contains(n))
+            .expect("a free name"))
+    }
+
     /// Copies the file next to itself as "<stem> (replaced YYYY-MM-DD).<ext>" (" (2)" and up
     /// when taken): replacing it then never loses the old content.
     pub async fn keep_version(&self, id: &str) -> RemoteResult<()> {
         let meta = self.get(id).await?;
         let parent = meta.parents.first().cloned().ok_or(RemoteError::NotFound)?;
-        let taken: Vec<String> = self.children(&parent).await?.into_iter().map(|m| m.name).collect();
-        let base = crate::onedrive::replaced_name(&meta.name, &crate::onedrive::utc_date(SystemTime::now()));
-        let name = (1..)
-            .map(|n| if n == 1 { base.clone() } else { numbered(&base, n) })
-            .find(|n| !taken.contains(n))
-            .expect("a free name");
+        let name = self.free_replaced_name(&meta.name, &parent).await?;
         let out = self.fs("copy", &[format!("--name={name}")], &[&path_of(id)?, &path_of(&parent)?], Some(QUICK)).await?;
         check_results(&out, "copy")
     }
@@ -272,10 +277,15 @@ impl Proton {
         size: u64,
         _mime: &str,
     ) -> RemoteResult<String> {
-        // New content for a file goes to it where it is, under its name, as a new revision.
+        // New content for a file goes to it as a new revision, once it has its name and place.
         let (parent, name) = match existing {
             Some(id) => {
-                let m = self.get(id).await?;
+                let mut m = self.get(id).await?;
+                let from = m.parents.first().cloned().unwrap_or_default();
+                let moving = (from != parents.0).then_some((parents.0, from.as_str()));
+                if m.name != name || moving.is_some() {
+                    m = self.move_rename(id, (m.name != name).then_some(name), moving).await?;
+                }
                 (m.parents.first().cloned().unwrap_or_else(|| parents.0.to_string()), m.name)
             }
             None => (parents.0.to_string(), name.to_string()),
@@ -351,6 +361,14 @@ impl Proton {
         let (sha1, size) = file_sha1(&file)?;
         if size != total {
             return Err(RemoteError::Transient(format!("staged {size} of {total} bytes")));
+        }
+        if s.existing.is_none() {
+            // Another file with this name would get the content as its new revision: it is
+            // renamed out of the way.
+            for other in self.find_child(&s.name, &s.parent, false).await? {
+                let aside = self.free_replaced_name(&other.name, &s.parent).await?;
+                self.move_rename(&other.id, Some(&aside), None).await?;
+            }
         }
         let parent = path_of(&s.parent)?;
         let local = file.to_string_lossy().into_owned();

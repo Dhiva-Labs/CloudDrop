@@ -152,10 +152,21 @@ still exists locally, so the folder structure stays visible.
 - A new local file appearing at the path of a `cloud_only` entry: same md5 → `synced`;
   different → uploaded as a new revision, and the previous Drive revision is first
   pinned (`keepForever`) so the older content is never purged.
+- A cloud file that no longer holds what was last uploaded (someone edited it there) has that
+  version kept before new content replaces it. Without a provider hash the size is compared, and
+  files up to 8 MiB are downloaded and compared.
+- A new item never adopts a cloud item that belongs to another entry (one renamed here whose
+  rename hasn't reached the cloud yet), and an upload never replaces an item CloudDrop doesn't know.
+- An item counts as removed only when the file system says it isn't there. When the sync folder
+  itself is missing, the engine waits for it (`folder_missing`) and changes no entry; it creates
+  the folder only when no entry is local.
+- Symbolic links in the folder are not followed; an item replaced by a link counts as removed.
+- CloudDrop's own config and data directories are never uploaded, and setup refuses a folder that
+  holds them.
 - `free` deletes local copies only after re-hashing the local file **and** confirming
   Drive's `md5Checksum`/size for that file id match and it is not trashed.
-- `restore` downloads into a hidden temp file in the target folder, verifies the hash,
-  records the entry as `synced`, then renames into place.
+- `restore` downloads into a hidden temp file in the target folder, verifies the hash and size,
+  records the entry as `synced`, then renames into place, never over another file.
 
 ## Providers
 
@@ -221,7 +232,7 @@ It also carries `quota` (`{"limit": …, "usage": …, "usage_in_drive": …}` b
 refreshed every 10 minutes from `about.get`; `limit` null = unlimited).
 
 `phase` is one of `starting`, `idle`, `waiting`, `uploading`, `paused`, `offline`,
-`needs_sign_in`, `drive_folder_missing`. Readers treat the file as stale when
+`needs_sign_in`, `drive_folder_missing`, `folder_missing` (the local folder; `message` says so). Readers treat the file as stale when
 `updated_ms` is older than 10 s or the pid is gone (daemon not running); it is
 removed on clean exit.
 
@@ -231,7 +242,8 @@ resumable sessions are kept, so `resume` continues where each upload stopped.
 
 One daemon runs every connection's engine (`daemon::supervise`), each with its own
 status.json in its data directory; it writes `daemon.json` (`{"pid", "updated_ms",
-"connections"}`) every 2 s, which is how `service status` knows it runs. Meta `stop` = `1`
+"connections", "errors"}`; `errors` maps a connection whose engine can't start to the reason) every
+2 s, which is how `service status` knows it runs. Meta `stop` = `1`
 in a connection's database restarts that connection's engine; `daemon.stop` in the data
 directory (written by `clouddrop service stop` where there is no systemd) stops them all.
 
@@ -249,7 +261,7 @@ directory, else `default`. `run`, `service` and `providers` are for the whole in
 | --- | --- |
 | `clouddrop setup --client-id ID --client-secret S [--folder DIR]` | write config, sign in (Google Drive) |
 | `clouddrop setup --provider ID [--set KEY=VALUE]… [--secret KEY=VALUE]… [--folder DIR]` | another provider: its config section (through its own section struct), secrets to `credentials.json`; required form fields are checked. A folder that uploaded to another provider so far needs `reset-cloud --yes` afterwards |
-| `clouddrop providers [--json]` | every provider: `[{"id", "name", "verify_by_download", "web_links", "sign_in": {"kind": "google"\|"oauth"\|"nextcloud"\|"form", "fields": […]}}]` |
+| `clouddrop providers [--json]` | every provider: `[{"id", "available", "name", "verify_by_download", "web_links", "sign_in": {"kind": "google"\|"oauth"\|"nextcloud"\|"form", "fields": […]}}]` |
 | `clouddrop login [--no-browser]` | (re)run the provider's browser sign-in; for form and Nextcloud providers it says what to do instead |
 | `clouddrop check [--json]` | connect with the saved settings; `--json`: `{"ok", "provider", "provider_name", "message", "folder_exists", "quota"}` or `{"ok": false, …, "error_kind"}` |
 | `clouddrop run` | the daemon (systemd user service): an engine per connection |

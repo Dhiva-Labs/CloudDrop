@@ -25,6 +25,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 use tokio::sync::Mutex;
 
+/// How long a sign-in server may take to answer.
+pub(crate) const ANSWER: Duration = Duration::from_secs(60);
+
 /// `token-<id>.json` in the data directory.
 pub fn token_path(provider: &str) -> PathBuf {
     token_path_in(&crate::config::data_dir(), provider)
@@ -156,6 +159,7 @@ pub async fn login(client: &OAuthClient, token_file: &Path, show_url: impl FnOnc
 
     let resp = crate::drive::http_client()
         .post(&client.token_url)
+        .timeout(ANSWER)
         .form(&[
             ("grant_type", "authorization_code"),
             ("code", code.as_str()),
@@ -282,6 +286,7 @@ impl TokenFile {
         let resp = self
             .http
             .post(&self.token_url)
+            .timeout(ANSWER)
             .form(&form)
             .send()
             .await
@@ -289,7 +294,8 @@ impl TokenFile {
         let status = resp.status();
         if !status.is_success() {
             let body = resp.text().await.unwrap_or_default();
-            if status.is_client_error() {
+            // 408 and 429 say "later", not "no".
+            if status.is_client_error() && !matches!(status.as_u16(), 408 | 429) {
                 return Err(RemoteError::Auth(format!(
                     "{who} rejected the saved sign-in ({}) — run `clouddrop login`",
                     body.trim()

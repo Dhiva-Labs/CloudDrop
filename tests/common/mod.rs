@@ -117,6 +117,10 @@ pub struct MockState {
     pub downloads: u64,
     /// Slows every content download down (to watch a verify-by-download happen).
     pub media_delay_ms: u64,
+    /// Uploads into a folder that doesn't exist fail (404), as Drive's do.
+    pub check_parents: bool,
+    /// Content downloads end after this many bytes, as if the connection dropped.
+    pub cut_downloads: Option<usize>,
     /// Every token request's form, in order.
     pub token_forms: Vec<HashMap<String, String>>,
 }
@@ -127,11 +131,16 @@ impl MockState {
         format!("{prefix}{}", self.next)
     }
 
+    /// The item or a folder above it is trashed (Drive shows both as `trashed`).
+    fn in_trash(&self, item: &Item) -> bool {
+        item.trashed || item.parents.iter().filter_map(|p| self.items.get(p)).any(|p| self.in_trash(p))
+    }
+
     pub fn children(&self, parent: &str) -> Vec<Item> {
         let mut v: Vec<Item> = self
             .items
             .values()
-            .filter(|i| i.parents.iter().any(|p| p == parent) && !i.trashed)
+            .filter(|i| i.parents.iter().any(|p| p == parent) && !self.in_trash(i))
             .cloned()
             .collect();
         v.sort_by(|a, b| a.name.cmp(&b.name));
@@ -177,6 +186,7 @@ impl MockState {
     /// An item as the API shows it.
     fn view(&self, item: &Item) -> Value {
         let mut v = item.json();
+        v["trashed"] = json!(self.in_trash(item));
         if self.no_hashes {
             v.as_object_mut().unwrap().remove("md5Checksum");
         }
@@ -356,7 +366,8 @@ async fn get_file(
             let end = (b + 1).min(item.content.len());
             return item.content[a.min(end)..end].to_vec().into_response();
         }
-        return item.content.into_response();
+        let n = st.cut_downloads.unwrap_or(usize::MAX).min(item.content.len());
+        return item.content[..n].to_vec().into_response();
     }
     axum::Json(st.view(&item)).into_response()
 }
@@ -444,6 +455,9 @@ fn start_session(st: &mut MockState, h: &HeaderMap, file_id: Option<String>, q: 
         && let Some(refused) = st.name_problem(name, &parent, file_id.as_deref())
     {
         return refused;
+    }
+    if st.check_parents && file_id.is_none() && !st.items.contains_key(&parent) {
+        return not_found();
     }
     let total: usize = h
         .get("X-Upload-Content-Length")
@@ -830,7 +844,8 @@ impl Harness {
     }
 
     pub async fn wait(&self, what: &str, cond: impl Fn(&Harness) -> bool) {
-        self.wait_for(what, Duration::from_secs(30), cond).await
+        // Only a busy machine takes long; a real failure is seen all the same.
+        self.wait_for(what, Duration::from_secs(120), cond).await
     }
 
     pub async fn wait_for(&self, what: &str, limit: Duration, cond: impl Fn(&Harness) -> bool) {
@@ -850,10 +865,48 @@ impl Harness {
         }
     }
 
+    /// Waits until the engine has seen everything in the folder and nothing is left to do. The
+    /// folder itself is compared with the database, so a slow machine only takes longer.
     pub async fn settle(&self) {
-        // Let the watcher deliver events, then wait for the queue to drain.
+        // (The comparison comes first: what it finds recorded is then waited for.)
+        // A moment for changes the comparison can't see (nothing at all should happen).
         tokio::time::sleep(Duration::from_millis(1500)).await;
-        self.wait("queue to drain", |h| h.idle()).await;
+        self.wait_for("the engine to catch up", Duration::from_secs(120), |h| h.caught_up("") && h.idle()).await;
+    }
+
+    /// Every file and folder beneath `rel` is recorded as it is on disk, and nothing is recorded
+    /// as here that isn't.
+    fn caught_up(&self, rel: &str) -> bool {
+        let ignored = |name: &str| {
+            name.starts_with(".clouddrop-")
+                || self.cfg.ignore.iter().any(|p| globset::Glob::new(p).unwrap().compile_matcher().is_match(name))
+        };
+        for ent in std::fs::read_dir(self.path(rel)).into_iter().flatten().flatten() {
+            let (Ok(name), Ok(kind)) = (ent.file_name().into_string(), ent.file_type()) else {
+                continue; // not UTF-8, or gone meanwhile
+            };
+            if kind.is_symlink() || ignored(&name) {
+                continue;
+            }
+            let rel = clouddrop::util::join_rel(rel, &name);
+            let Some(e) = self.entry(&rel) else {
+                return false;
+            };
+            if kind.is_dir() {
+                if e.state == State::CloudOnly || !self.caught_up(&rel) {
+                    return false;
+                }
+            } else if e.local() != clouddrop::util::LocalMeta::read(&ent.path()).ok() {
+                return false;
+            }
+        }
+        !rel.is_empty()
+            || self
+                .db
+                .subtree("")
+                .unwrap()
+                .iter()
+                .all(|e| e.state == State::CloudOnly || std::fs::symlink_metadata(self.path(&e.path)).is_ok())
     }
 }
 

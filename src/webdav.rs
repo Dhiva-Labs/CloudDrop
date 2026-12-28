@@ -204,6 +204,9 @@ struct Session {
     /// The server takes chunked uploads (decided per session, when it starts).
     #[serde(default)]
     chunked: bool,
+    /// New content for CloudDrop's own file at `path`; anything else there is kept aside.
+    #[serde(default)]
+    replaces: bool,
 }
 
 impl Session {
@@ -567,6 +570,7 @@ impl WebDav {
                 })
                 .await?;
             match resp.status().as_u16() {
+                207 => return Err(partial()),
                 200..=299 => return Ok(()),
                 412 if attempt == 0 => self.clear_way(to).await?,
                 _ => return Err(classify(resp).await),
@@ -604,6 +608,7 @@ impl WebDav {
                 })
                 .await?;
             match resp.status().as_u16() {
+                207 => return Err(partial()),
                 200..=299 => return Ok(to),
                 412 => continue,
                 _ => return Err(classify(resp).await),
@@ -650,6 +655,7 @@ impl WebDav {
             path,
             mime: mime.to_string(),
             chunked: r.uploads.is_some(),
+            replaces: existing.is_some(),
         };
         Ok(serde_json::to_string(&session).expect("session json"))
     }
@@ -710,7 +716,7 @@ impl WebDav {
                             self.begin_chunks(r, folder, &s, total).await?;
                             Upload::Chunks { next: 0, index: 1, sha1: Some(Hasher::new(HashKind::Sha1)) }
                         } else {
-                            Upload::Stream(self.begin_stream(r, &s, total)?)
+                            Upload::Stream(self.begin_stream(r, &s, total).await?)
                         }
                     }
                     Some(folder) => {
@@ -721,7 +727,7 @@ impl WebDav {
                         }
                         Upload::Chunks { next: have, index: count + 1, sha1: None }
                     }
-                    None if start == 0 => Upload::Stream(self.begin_stream(r, &s, total)?),
+                    None if start == 0 => Upload::Stream(self.begin_stream(r, &s, total).await?),
                     // A PUT can't continue where an earlier one stopped.
                     None => return Ok(UploadStatus::Next(0)),
                 }
@@ -753,6 +759,17 @@ impl WebDav {
         }
     }
 
+    /// Right before the upload lands: a file that appeared at a new file's name is kept aside.
+    async fn make_way(&self, s: &Session) -> RemoteResult<()> {
+        if s.replaces {
+            return Ok(());
+        }
+        match self.clear_way(&s.path).await {
+            Err(RemoteError::NotFound) => Ok(()),
+            r => r,
+        }
+    }
+
     fn take_upload(&self, id: &str) -> Option<Upload> {
         let mut map = self.uploads.lock().unwrap();
         map.retain(|_, (_, at)| at.elapsed() < STALE);
@@ -769,6 +786,7 @@ impl WebDav {
         h.update(&data);
         let sha1 = h.finish().value;
         let nextcloud = r.info.is_nextcloud();
+        self.make_way(s).await?;
         let resp = self
             .call(Method::PUT, &r.url(&s.path, false), |b| {
                 let b = b.header(CONTENT_TYPE, mime_or_default(&s.mime)).timeout(STALL).body(data.clone());
@@ -784,10 +802,11 @@ impl WebDav {
     }
 
     /// Starts a PUT of the whole file whose body comes from [`feed`].
-    fn begin_stream(&self, r: &Resolved, s: &Session, total: u64) -> RemoteResult<Stream> {
+    async fn begin_stream(&self, r: &Resolved, s: &Session, total: u64) -> RemoteResult<Stream> {
         let Some(password) = self.password.as_deref() else {
             return Err(RemoteError::Auth("no app password is saved for this server".into()));
         };
+        self.make_way(s).await?;
         let (tx, mut rx) = tokio::sync::mpsc::channel::<std::io::Result<Bytes>>(1);
         let body = reqwest::Body::wrap_stream(futures_util::stream::poll_fn(move |cx| rx.poll_recv(cx)));
         let mut req = self
@@ -906,6 +925,7 @@ impl WebDav {
     ) -> RemoteResult<UploadStatus> {
         let folder = r.uploads.as_deref().expect("chunked uploads");
         let sha1 = sha1.map(|h| h.finish().value);
+        self.make_way(s).await?;
         let url = format!("{folder}/{}/.file", encode_segment(&s.id));
         self.call(Method::from_bytes(b"MOVE").expect("method"), &url, |b| {
             let b = b
@@ -1235,6 +1255,11 @@ fn name_of(id: &str) -> &str {
     id.trim_end_matches('/').rsplit('/').next().unwrap_or("")
 }
 
+/// 207 Multi-Status: some of a COPY or MOVE failed.
+fn partial() -> RemoteError {
+    RemoteError::Transient("the server could not copy or move everything".into())
+}
+
 fn not_a_folder(id: &str) -> RemoteError {
     RemoteError::Permanent(format!("“{id}” on the server is a file, not a folder."))
 }
@@ -1284,6 +1309,7 @@ fn decode(s: &str) -> String {
 
 /// "report.pdf" → "report (replaced 2026-10-21).pdf"; ".bashrc" → ".bashrc (replaced …)".
 fn replaced_name(name: &str, date: &str) -> String {
+    let name = &crate::util::shorten_name(name, crate::util::REPLACED_STEM_MAX);
     match name.rfind('.') {
         Some(i) if i > 0 => format!("{} (replaced {date}){}", &name[..i], &name[i..]),
         _ => format!("{name} (replaced {date})"),
@@ -1383,7 +1409,14 @@ pub async fn nextcloud_login_start(server: &str) -> RemoteResult<LoginFlow> {
         token: String,
         endpoint: String,
     }
-    let start: Start = resp.json().await.map_err(|_| unsupported())?;
+    let mut start: Start = resp.json().await.map_err(|_| unsupported())?;
+    if base.starts_with("https://") {
+        start.login = as_https(&start.login);
+        start.poll.endpoint = as_https(&start.poll.endpoint);
+    }
+    if !start.login.starts_with("https://") && !start.login.starts_with("http://") {
+        return Err(unsupported());
+    }
     Ok(LoginFlow {
         login_url: start.login,
         poll_endpoint: start.poll.endpoint,
@@ -1391,6 +1424,15 @@ pub async fn nextcloud_login_start(server: &str) -> RemoteResult<LoginFlow> {
         interval: Duration::from_secs(2),
         timeout: Duration::from_secs(20 * 60),
     })
+}
+
+/// `url` with https for http: a server behind a proxy may not know that people reach it with
+/// https, and the password must not go unencrypted because of that.
+fn as_https(url: &str) -> String {
+    match url.strip_prefix("http://") {
+        Some(rest) => format!("https://{rest}"),
+        None => url.to_string(),
+    }
 }
 
 /// Waits until the person has granted access in the browser; returns the server, the login
@@ -1418,8 +1460,9 @@ pub async fn nextcloud_login_poll(flow: &LoginFlow) -> RemoteResult<NextcloudLog
                     .json()
                     .await
                     .map_err(|e| RemoteError::Permanent(format!("The server's sign-in answer is unreadable: {e}")))?;
+                let https = flow.poll_endpoint.starts_with("https://");
                 return Ok(NextcloudLogin {
-                    server: done.server,
+                    server: if https { as_https(&done.server) } else { done.server },
                     login_name: done.login_name,
                     app_password: done.app_password,
                 });
@@ -1785,7 +1828,7 @@ mod tests {
 
     #[test]
     fn sessions_are_json() {
-        let s = Session { id: "clouddrop-1".into(), path: "/a b".into(), mime: "text/plain".into(), chunked: true };
+        let s = Session { id: "clouddrop-1".into(), path: "/a b".into(), mime: "text/plain".into(), chunked: true, replaces: true };
         let back = Session::parse(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!((back.id.as_str(), back.path.as_str(), back.chunked), ("clouddrop-1", "/a b", true));
         assert_eq!(Session::parse("https://www.googleapis.com/upload/x").unwrap_err(), RemoteError::NotFound);

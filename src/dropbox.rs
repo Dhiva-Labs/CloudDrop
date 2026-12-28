@@ -224,7 +224,7 @@ impl Dropbox {
                 .bearer_auth(token)
                 .send()
                 .await
-                .map_err(|e| RemoteError::Transient(format!("network error: {e}")))?;
+                .map_err(|e| RemoteError::Transient(format!("network error: {}", e.without_url())))?;
             let st = resp.status();
             if st == StatusCode::UNAUTHORIZED && !refreshed {
                 refreshed = true;
@@ -530,7 +530,7 @@ impl Dropbox {
         let body = resp
             .bytes()
             .await
-            .map_err(|e| RemoteError::Transient(format!("download interrupted: {e}")))?;
+            .map_err(|e| RemoteError::Transient(format!("download interrupted: {}", e.without_url())))?;
         if partial {
             return Ok(body);
         }
@@ -549,7 +549,7 @@ impl Dropbox {
         let mut hasher = Hasher::new(HashKind::DropboxContent);
         let mut total = 0u64;
         while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|e| RemoteError::Transient(format!("download interrupted: {e}")))?;
+            let chunk = chunk.map_err(|e| RemoteError::Transient(format!("download interrupted: {}", e.without_url())))?;
             hasher.update(&chunk);
             total += chunk.len() as u64;
             out.write_all(&chunk)
@@ -566,7 +566,7 @@ impl Dropbox {
 async fn json_of<T: DeserializeOwned>(resp: Response) -> RemoteResult<T> {
     resp.json()
         .await
-        .map_err(|e| RemoteError::Transient(format!("bad response from Dropbox: {e}")))
+        .map_err(|e| RemoteError::Transient(format!("bad response from Dropbox: {}", e.without_url())))
 }
 
 /// "/a/b.txt" → "/a"; "/b.txt" → "" (the app folder).
@@ -580,6 +580,7 @@ fn child(dir: &str, name: &str) -> String {
 
 /// "report.pdf" → "report (replaced 2026-10-21).pdf"; ".bashrc" → ".bashrc (replaced 2026-10-21)".
 fn replaced_name(name: &str, date: &str) -> String {
+    let name = &crate::util::shorten_name(name, crate::util::REPLACED_STEM_MAX);
     match name.rfind('.') {
         Some(i) if i > 0 => format!("{} (replaced {date}){}", &name[..i], &name[i..]),
         _ => format!("{name} (replaced {date})"),

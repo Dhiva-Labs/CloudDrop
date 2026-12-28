@@ -77,6 +77,9 @@ fn row(conn: &Connection) -> Row {
         return make(Look::Attention, "Sign-in needed", false);
     }
     let Some(s) = conn.live_status() else {
+        if control::engine_error(&conn.name).is_some() {
+            return make(Look::Attention, "Can't start — open CloudDrop", false);
+        }
         return make(Look::Syncing, "Starting…", false);
     };
     let files = |n: u64| if n == 1 { "1 file".to_string() } else { format!("{n} files") };
@@ -96,6 +99,7 @@ fn row(conn: &Connection) -> Row {
         Phase::Starting => make(Look::Syncing, "Starting…", false),
         Phase::Offline => make(Look::Attention, "Offline — retrying", false),
         Phase::NeedsSignIn => make(Look::Attention, "Sign-in needed", false),
+        Phase::FolderMissing => make(Look::Attention, "Folder missing — is its drive connected?", false),
         Phase::DriveFolderMissing => {
             let line = if cfg.provider.is_default() { "Drive folder missing" } else { "Cloud folder missing" };
             make(Look::Attention, line, false)

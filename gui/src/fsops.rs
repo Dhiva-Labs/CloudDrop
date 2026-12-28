@@ -94,8 +94,15 @@ pub fn copy_into(dest_dir: &Path, sources: &[PathBuf], taken: &dyn Fn(&Path) -> 
             report.problems.push(format!("{name}: a folder can't be copied into itself"));
             continue;
         }
-        let dest = unique_dest(dest_dir, name, &|p| p.symlink_metadata().is_ok() || taken(p));
-        match copy_tree(src, &dest, &mut report) {
+        let copied = loop {
+            let dest = unique_dest(dest_dir, name, &|p| p.symlink_metadata().is_ok() || taken(p));
+            match copy_tree(src, &dest, &mut report) {
+                // The name was taken during the copy: the next one.
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                r => break r,
+            }
+        };
+        match copied {
             Ok(true) => report.items += 1,
             Ok(false) => {}
             Err(e) => report.problems.push(format!("{name}: {e}")),
@@ -118,15 +125,17 @@ fn copy_tree(src: &Path, dest: &Path, report: &mut CopyReport) -> std::io::Resul
         }
         Ok(true)
     } else if meta.is_file() {
-        let name = dest.file_name().and_then(|n| n.to_str()).unwrap_or("file");
-        let tmp = dest.with_file_name(format!(".clouddrop-copy-{}-{name}.part", std::process::id()));
+        // Its own name for every copy: two at once (even of the same name) never share it.
+        static COPIES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = COPIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = dest.with_file_name(format!(".clouddrop-copy-{}-{n}.part", std::process::id()));
         let result = std::fs::copy(src, &tmp).and_then(|n| {
             if let Ok(modified) = meta.modified()
                 && let Ok(f) = std::fs::File::options().write(true).open(&tmp)
             {
                 let _ = f.set_modified(modified);
             }
-            std::fs::rename(&tmp, dest)?;
+            clouddrop::util::rename_new(&tmp, dest)?;
             Ok(n)
         });
         match result {

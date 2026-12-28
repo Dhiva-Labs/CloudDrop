@@ -81,11 +81,17 @@ pub struct Drive {
 }
 
 pub fn http_client() -> reqwest::Client {
+    http_client_waiting(Duration::from_secs(600))
+}
+
+/// [`http_client`] waiting `read` for an answer. The wait starts with the request, so it has to
+/// cover sending a whole chunk on a slow line too.
+pub fn http_client_waiting(read: Duration) -> reqwest::Client {
     reqwest::Client::builder()
         // Resumable uploads answer 308 without Location; never treat it as a redirect.
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(20))
-        .read_timeout(Duration::from_secs(120))
+        .read_timeout(read)
         .user_agent(concat!("clouddrop/", env!("CARGO_PKG_VERSION")))
         .build()
         .expect("http client")
@@ -115,7 +121,7 @@ impl Drive {
                 .bearer_auth(token)
                 .send()
                 .await
-                .map_err(|e| RemoteError::Transient(format!("network error: {e}")))?;
+                .map_err(|e| RemoteError::Transient(format!("network error: {}", e.without_url())))?;
             let st = resp.status();
             if st == StatusCode::UNAUTHORIZED && !refreshed {
                 refreshed = true;
@@ -131,7 +137,7 @@ impl Drive {
     async fn json<T: for<'de> Deserialize<'de>>(resp: Response) -> RemoteResult<T> {
         resp.json()
             .await
-            .map_err(|e| RemoteError::Transient(format!("bad response from Drive: {e}")))
+            .map_err(|e| RemoteError::Transient(format!("bad response from Drive: {}", e.without_url())))
     }
 
     /// Storage used and available in the account: (limit, usage, usage in Drive).
@@ -341,7 +347,7 @@ impl Drive {
             .await?;
         resp.bytes()
             .await
-            .map_err(|e| RemoteError::Transient(format!("download interrupted: {e}")))
+            .map_err(|e| RemoteError::Transient(format!("download interrupted: {}", e.without_url())))
     }
 
     /// Streams a file's content into `out`; returns (its MD5, bytes written).
@@ -354,7 +360,7 @@ impl Drive {
         let mut hasher = Md5::new();
         let mut total = 0u64;
         while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|e| RemoteError::Transient(format!("download interrupted: {e}")))?;
+            let chunk = chunk.map_err(|e| RemoteError::Transient(format!("download interrupted: {}", e.without_url())))?;
             hasher.update(&chunk);
             total += chunk.len() as u64;
             out.write_all(&chunk)

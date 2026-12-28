@@ -212,6 +212,9 @@ struct Session {
     /// The file's earlier id, when the upload also renames or moves it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     replaces: Option<String>,
+    /// New content for CloudDrop's own object at `key`; anything else there is kept aside.
+    #[serde(default)]
+    in_place: bool,
 }
 
 impl Session {
@@ -947,6 +950,7 @@ impl S3 {
             mime: mime.to_string(),
             nonce: format!("{:032x}", rand::random::<u128>()),
             replaces: existing.filter(|old| *old != id).map(str::to_string),
+            in_place: existing == Some(id.as_str()),
         };
         if size > self.part_unit {
             self.abort_stale(&key).await;
@@ -1026,6 +1030,19 @@ impl S3 {
         self.finish_multipart(&s, upload_id, total, &known).await
     }
 
+    /// Right before the upload lands: an object at a new file's key is kept aside.
+    async fn make_way(&self, s: &Session) -> RemoteResult<()> {
+        if s.in_place {
+            return Ok(());
+        }
+        match self.head(&s.key).await {
+            Ok(h) if h.meta.get(META_UPLOAD) == Some(&s.nonce) => Ok(()),
+            Ok(h) => self.keep_aside(&s.key, &h).await.map(drop),
+            Err(RemoteError::NotFound) => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
     /// The object this session made, if it was completed (before an interruption).
     async fn made_by(&self, s: &Session) -> RemoteResult<Option<RemoteMeta>> {
         match self.head(&s.key).await {
@@ -1077,6 +1094,7 @@ impl S3 {
 
     /// The whole file in one PUT, which gives it a full SHA-256 (and an MD5 ETag).
     async fn put_whole(&self, s: &Session, data: Bytes) -> RemoteResult<UploadStatus> {
+        self.make_way(s).await?;
         let sha: [u8; 32] = Sha256::digest(&data).into();
         let md5 = Md5::digest(&data);
         let (sha_hex, md5_hex, md5_b64) = (hex::encode(sha), hex::encode(md5), B64.encode(md5));
@@ -1191,6 +1209,7 @@ impl S3 {
                 _ => return Ok(UploadStatus::Next((n as u64 - 1) * p)),
             }
         }
+        self.make_way(s).await?;
         match self.complete(&s.key, upload_id, &have, s.checksum).await {
             Ok(()) => {}
             Err(RemoteError::NotFound) => {
@@ -1279,7 +1298,7 @@ impl S3 {
         let body = resp
             .bytes()
             .await
-            .map_err(|e| RemoteError::Transient(format!("download interrupted: {e}")))?;
+            .map_err(|e| RemoteError::Transient(format!("download interrupted: {}", e.without_url())))?;
         if whole {
             // The service ignored the range and sent everything.
             let s = (start as usize).min(body.len());
@@ -1297,7 +1316,7 @@ impl S3 {
         let mut hasher = Hasher::new(HashKind::Sha256);
         let mut total = 0u64;
         while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|e| RemoteError::Transient(format!("download interrupted: {e}")))?;
+            let chunk = chunk.map_err(|e| RemoteError::Transient(format!("download interrupted: {}", e.without_url())))?;
             hasher.update(&chunk);
             total += chunk.len() as u64;
             out.write_all(&chunk)
@@ -1367,9 +1386,10 @@ fn part_size(total: u64, unit: u64) -> u64 {
 /// "photo.jpg" → "photo (replaced 2026-10-21).jpg"; the `n`th copy of the day gets " n" after
 /// the date.
 fn replaced_name(name: &str, date: &str, n: u32) -> String {
+    let name = &crate::util::shorten_name(name, crate::util::REPLACED_STEM_MAX);
     let (stem, ext) = match name.rfind('.') {
         Some(i) if i > 0 => (&name[..i], &name[i..]),
-        _ => (name, ""),
+        _ => (name.as_str(), ""),
     };
     let count = if n > 1 { format!(" {n}") } else { String::new() };
     format!("{stem} (replaced {date}{count}){ext}")
@@ -1414,7 +1434,7 @@ fn parse_head(h: &reqwest::header::HeaderMap) -> Head {
 async fn text(resp: Response) -> RemoteResult<String> {
     resp.text()
         .await
-        .map_err(|e| RemoteError::Transient(format!("bad response from S3: {e}")))
+        .map_err(|e| RemoteError::Transient(format!("bad response from S3: {}", e.without_url())))
 }
 
 /// An `<Error>` in a 200 answer (CopyObject, UploadPartCopy, CompleteMultipartUpload).

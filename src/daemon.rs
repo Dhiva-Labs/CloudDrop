@@ -28,6 +28,8 @@ const AFTER_STOP: Duration = Duration::from_secs(1);
 /// An engine that failed starts again after this, doubling up to [`MAX_BACKOFF`].
 const FIRST_BACKOFF: Duration = Duration::from_secs(5);
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
+/// An engine that runs this long has started: what stopped the one before it is over.
+const STARTED: Duration = Duration::from_secs(5);
 /// An engine that ran this long before failing starts its backoff afresh.
 const RAN_WELL: Duration = Duration::from_secs(120);
 
@@ -56,6 +58,8 @@ struct Running {
 struct Held {
     not_before: Option<Instant>,
     failures: u32,
+    /// Why its engine stopped, for people to see.
+    error: Option<String>,
 }
 
 /// The connection has what its engine needs: a complete config and a sign-in.
@@ -127,9 +131,15 @@ where
             let task = tokio::spawn(launch(conn, cfg, rx).instrument(span));
             running.insert(name, Running { started, since: Instant::now(), stop, task });
         }
+        held.retain(|name, _| connections::all().iter().any(|c| &c.name == name));
+        let errors = held
+            .iter()
+            .filter(|(n, _)| running.get(*n).is_none_or(|r| r.since.elapsed() < STARTED))
+            .filter_map(|(n, h)| Some((n.clone(), h.error.clone()?)))
+            .collect();
         let mut names: Vec<String> = running.iter().filter(|(_, r)| !*r.stop.borrow()).map(|(n, _)| n.clone()).collect();
         names.sort();
-        let beat = DaemonBeat { pid: std::process::id(), updated_ms: now_ms(), connections: names };
+        let beat = DaemonBeat { pid: std::process::id(), updated_ms: now_ms(), connections: names, errors };
         if let Err(e) = std::fs::create_dir_all(crate::config::base_data_dir()).map_err(anyhow::Error::from).and_then(|_| control::write_daemon(&beat)) {
             tracing::debug!("cannot write the daemon's heartbeat: {e:#}");
         }
@@ -174,6 +184,7 @@ async fn reap(running: &mut HashMap<String, Running>, held: &mut HashMap<String,
         match failed {
             None => {
                 h.failures = 0;
+                h.error = None;
                 h.not_before = Some(Instant::now() + AFTER_STOP);
             }
             Some(why) => {
@@ -184,6 +195,7 @@ async fn reap(running: &mut HashMap<String, Running>, held: &mut HashMap<String,
                 let wait = (FIRST_BACKOFF * 2u32.saturating_pow(h.failures - 1)).min(MAX_BACKOFF);
                 tracing::warn!("the engine of \"{name}\" stopped: {why}; trying again in {}s", wait.as_secs());
                 h.not_before = Some(Instant::now() + wait);
+                h.error = Some(why);
             }
         }
     }
@@ -199,7 +211,7 @@ pub async fn run_engine(
     remote: Arc<Remote>,
     store: Arc<dyn LocalStore>,
 ) -> Result<()> {
-    std::fs::create_dir_all(&conn.data)?;
+    crate::util::private_dir(&conn.data)?;
     let db = Arc::new(Db::open(&conn.db_path())?);
     let opts = RunOptions { config_file: Some(conn.config.clone()), store, label: conn.notification_label() };
     engine::run_with_options(cfg, opts, db, remote, conn.data.clone(), stop).await

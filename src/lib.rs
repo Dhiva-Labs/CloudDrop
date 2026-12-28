@@ -62,7 +62,8 @@ pub fn remote_in(cfg: &config::Config, data_dir: &Path, config_file: &Path) -> A
             Arc::new(remote::Remote::WebDav(Box::new(webdav::WebDav::from_config(cfg, &credentials))))
         }
         remote::Provider::S3 => Arc::new(remote::Remote::S3(Box::new(s3::S3::with_saved_secret(
-            drive::http_client(),
+            // The server may take long to copy or put together a big object.
+            drive::http_client_waiting(std::time::Duration::from_secs(3600)),
             &cfg.s3,
             &credentials,
         )))),

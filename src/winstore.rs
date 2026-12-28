@@ -135,7 +135,8 @@ impl LocalStore for WinStore {
             )
             .map_err(io_err)?;
         }
-        ph.update(UpdateOptions::default().dehydrate(), None)
+        // Only while Windows still sees no change since it was marked in sync.
+        ph.update(UpdateOptions::default().update_if_in_sync().dehydrate(), None)
             .map_err(|e| {
                 if e.code().0 == CLOUD_ACCESS_DENIED {
                     io::Error::new(io::ErrorKind::PermissionDenied, e.to_string())
