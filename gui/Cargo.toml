@@ -1,6 +1,6 @@
 [package]
 name = "clouddrop-gui"
-version = "0.3.2"
+version = "1.0.0"
 edition = "2024"
 description = "CloudDrop desktop app: setup, files, activity and top-bar icon"
 

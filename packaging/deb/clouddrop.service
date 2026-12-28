@@ -1,5 +1,5 @@
 [Unit]
-Description=CloudDrop — upload-only Google Drive folder
+Description=CloudDrop — upload-only cloud folder
 After=network-online.target
 
 [Service]

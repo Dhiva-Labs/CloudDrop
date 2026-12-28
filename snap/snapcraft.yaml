@@ -1,7 +1,7 @@
 name: clouddrop
 title: CloudDrop
 base: core24
-version: '0.3.2'
+version: '1.0.0'
 summary: Upload a folder to Google Drive, OneDrive, Dropbox and more; free up space
 description: |
   Anything you put in ~/CloudDrop is uploaded to your cloud with the same
