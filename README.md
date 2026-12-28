@@ -93,7 +93,7 @@ CloudDrop. See the [privacy policy](PRIVACY.md).
 
 ## Status and limits
 
-CloudDrop is young: the first release was 0.1.0, the latest is 0.3.1, and there is no
+CloudDrop is young: the first release was 0.1.0, the latest is 0.3.2, and there is no
 security audit. Only Google Drive, OneDrive and Dropbox have been tried against real
 accounts. WebDAV/Nextcloud, S3, SFTP and MEGA are labelled preview below and are tested
 against fake servers (SFTP against a real OpenSSH server), not real services. Proton Drive is
@@ -169,7 +169,7 @@ ones reach the Snap Store and the PPA once they are uploaded there; until then, 
 arm64 computer can build from source.
 
 Fedora, RHEL, openSUSE and Arch (x86-64 and arm64), from
-[Releases](https://github.com/Dhiva-Labs/CloudDrop/releases) from the next release on,
+[Releases](https://github.com/Dhiva-Labs/CloudDrop/releases) from 0.3.2 on,
 repackaged from the same build as the Debian package (which is attached there too, as
 `clouddrop_<version>_<amd64|arm64>.deb`):
 

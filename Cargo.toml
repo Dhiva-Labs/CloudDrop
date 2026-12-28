@@ -1,6 +1,6 @@
 [package]
 name = "clouddrop"
-version = "0.3.1"
+version = "0.3.2"
 edition = "2024"
 description = "Upload-only cloud folder for Linux and Windows: daemon and CLI"
 license = "MIT"

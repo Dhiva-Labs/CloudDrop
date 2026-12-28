@@ -1,3 +1,12 @@
+clouddrop (0.3.2~resolute1) resolute; urgency=medium
+
+  * New upstream release 0.3.2 (see CHANGELOG.md).
+  * Security updates for the libraries CloudDrop is built with, among them
+    SQLite and the SSH code behind SFTP.
+  * Built with Rust 1.101.0.
+
+ -- Dhiva Labs <dhivakar1010@gmail.com>  Mon, 28 Dec 2026 21:30:00 +0530
+
 clouddrop (0.3.1~resolute1) resolute; urgency=medium
 
   * New upstream release 0.3.1 (see CHANGELOG.md).

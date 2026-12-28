@@ -1,7 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.3.2 — 2026-12-28
 
+Security updates for the libraries CloudDrop is built with, and packages for more
+distributions. Settings, sign-ins and the list of uploaded files carry over.
+
+- **Updated libraries**, with fixes for known security problems in SQLite (the local list of
+  files), the SSH code behind SFTP, the code that reads JSON and web addresses, and the
+  D-Bus code behind the top-bar icon and notifications. The snap and the Debian package are
+  built with Rust 1.101.
 - **Fedora, RHEL, openSUSE and Arch packages** for x86-64 and arm64, repackaged from the
   Debian package CI builds: `.rpm`, `.pkg.tar.zst` and an AUR `clouddrop-bin` recipe. Each
   is installed on its distribution in CI, where the command line answers and the desktop
