@@ -8,8 +8,12 @@ use std::sync::OnceLock;
 fn binary() -> &'static Path {
     static BIN: OnceLock<PathBuf> = OnceLock::new();
     BIN.get_or_init(|| {
-        let exe = std::env::current_exe().unwrap();
-        let profile = exe.parent().and_then(Path::parent).unwrap();
+        // Tests look next to the built `clouddrop`, as where the test program itself is depends on
+        // Cargo's version. An example (`mock_drive`) is in the `examples` folder already.
+        let profile = match option_env!("CARGO_BIN_EXE_clouddrop") {
+            Some(bin) => Path::new(bin).parent().unwrap().to_path_buf(),
+            None => std::env::current_exe().unwrap().parent().and_then(Path::parent).unwrap().to_path_buf(),
+        };
         let bin = profile.join("examples").join(format!("fake_proton_drive{}", std::env::consts::EXE_SUFFIX));
         if !bin.exists() {
             let mut cargo = std::process::Command::new(env!("CARGO"));
