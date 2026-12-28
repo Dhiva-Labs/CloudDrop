@@ -61,6 +61,8 @@ pub struct Choice {
     pub sign_in: SignInKind,
     /// Generic icon name (no brand logos).
     pub icon: &'static str,
+    /// This build can sign in there; false without CloudDrop's app registration in it.
+    pub available: bool,
 }
 
 const CLOUD_ICON: &str = "weather-overcast-symbolic";
@@ -109,7 +111,20 @@ impl Choice {
             has_quota: None,
             sign_in,
             icon,
+            available: true,
         }
+    }
+
+    /// Greyed out in the list, with the reason, when this build can't sign in there.
+    fn checked(mut self, cfg: &Config, p: Provider) -> Self {
+        if !control::can_sign_in(cfg, p) {
+            self.available = false;
+            self.description = format!(
+                "Not in this build: it has no {} app registration. The snap and PPA versions have one.",
+                self.name
+            );
+        }
+        self
     }
 
     pub fn of(p: Provider) -> Self {
@@ -195,7 +210,8 @@ pub fn is_configured() -> bool {
 /// OAuth, Nextcloud and form pages can be seen before those providers exist. Their setup
 /// fails at the CLI (it doesn't know them) and shows that error on the page.
 pub fn all() -> Vec<Choice> {
-    let mut list: Vec<Choice> = Provider::available().map(Choice::of).collect();
+    let cfg = Config::load().unwrap_or_default();
+    let mut list: Vec<Choice> = Provider::available().map(|p| Choice::of(p).checked(&cfg, p)).collect();
     if std::env::var("CLOUDDROP_FAKE_PROVIDERS").is_ok_and(|v| v == "1") {
         for f in fakes() {
             if !list.iter().any(|c| c.id == f.id) {

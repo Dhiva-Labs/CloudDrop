@@ -492,6 +492,8 @@ void main() {
       expect(r.ok, isTrue);
       r = await api.configSet('notifications', 'false');
       expect(r.ok, isTrue);
+      // Paused: the running engine would otherwise free the files the next tests need.
+      expect((await api.pause()).ok, isTrue);
       r = await api.configSet('auto_free_days', 'now');
       expect(r.ok, isTrue);
       r = await api.configSet('ignore', '*.tmp, *.bak');
@@ -507,6 +509,9 @@ void main() {
       expect(cfg.autoFreeDays, 30);
       await api.configSet('auto_free_days', 'never');
       expect((await api.configGet())!.autoFreeDays, isNull);
+      // Until the engine has read the setting again (it looks every two seconds).
+      await Future<void>.delayed(const Duration(seconds: 5));
+      expect((await api.resume()).ok, isTrue);
 
       final bad = await api.configSet('parallel_uploads', '0');
       expect(bad.ok, isFalse);

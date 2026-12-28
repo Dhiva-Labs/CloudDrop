@@ -55,6 +55,7 @@ class Snapshot {
     this.cfg,
     this.signedIn = false,
     this.daemon,
+    this.engineError,
     this.paused = false,
     this.counts = const Counts(),
     this.cloudBytes = 0,
@@ -71,6 +72,9 @@ class Snapshot {
 
   /// Present only while the engine is alive.
   final DaemonStatus? daemon;
+
+  /// Why the engine can't start, when it can't.
+  final String? engineError;
   final bool paused;
   final Counts counts;
   final int cloudBytes;
@@ -125,6 +129,7 @@ class Snapshot {
       other.cfg == cfg &&
       other.signedIn == signedIn &&
       other.daemon == daemon &&
+      other.engineError == engineError &&
       other.paused == paused &&
       other.counts == counts &&
       other.cloudBytes == cloudBytes &&
@@ -139,6 +144,7 @@ class Snapshot {
     cfg,
     signedIn,
     daemon,
+    engineError,
     paused,
     counts,
     cloudBytes,
@@ -225,6 +231,14 @@ Summary summarize(Snapshot s) {
     );
   }
   final d = s.daemon;
+  if (d == null && s.engineError != null) {
+    return Summary(
+      icon: SummaryIcon.attention,
+      title: "CloudDrop can't start uploading",
+      detail: _capitalize(s.engineError!),
+      line: "Can't start",
+    );
+  }
   if (d == null) {
     return const Summary(
       icon: SummaryIcon.attention,
@@ -263,6 +277,13 @@ Summary summarize(Snapshot s) {
         title: 'The CloudDrop folder is missing in $cloud',
         detail: _capitalize(message),
         line: p.isGoogle ? 'Drive folder missing' : 'Cloud folder missing',
+      );
+    case Phase.folderMissing:
+      return Summary(
+        icon: SummaryIcon.attention,
+        title: 'Your folder is missing',
+        detail: message,
+        line: 'Folder missing',
       );
     case Phase.offline:
       return Summary(

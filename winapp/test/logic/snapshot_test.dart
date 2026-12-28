@@ -43,6 +43,18 @@ Snapshot snap(
 );
 
 void main() {
+  test('a missing folder and an engine that cannot start say what to do', () {
+    var s = summarize(snap(Phase.folderMissing, message: '/media/usb/CloudDrop is missing. Connect its drive.'));
+    expect(s.title, 'Your folder is missing');
+    expect(s.detail, contains('Connect its drive'));
+    s = summarize(
+      const Snapshot(cfg: cfg, signedIn: true, engineError: 'the state database belongs to gdrive; run x'),
+    );
+    expect(s.title, "CloudDrop can't start uploading");
+    expect(s.detail, startsWith('The state database'));
+    expect(s.action, isNull, reason: 'starting it again would not help');
+  });
+
   test('idle: everything uploaded', () {
     final s = summarize(snap(Phase.idle));
     expect(s.icon, SummaryIcon.idle);

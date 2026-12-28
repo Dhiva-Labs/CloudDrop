@@ -3,6 +3,11 @@
 # files that were only in Drive are removed locally (they stay in Drive).
 # Settings and sign-in are kept in %APPDATA%\clouddrop and %LOCALAPPDATA%\clouddrop.
 $dir = $PSScriptRoot
+# The folder this runs from is removed at the end, so it has to be CloudDrop's own.
+if (-not (Test-Path (Join-Path $dir 'clouddrop-agent.exe')) -or -not (Test-Path (Join-Path $dir 'clouddrop.exe'))) {
+    Write-Error 'This is not the folder CloudDrop is installed in. Uninstall it from Settings > Apps.'
+    exit 1
+}
 $mine = { $_.Path -like "$dir\*" }
 
 & (Join-Path $dir 'clouddrop.exe') service disable 2>$null | Out-Null

@@ -47,8 +47,30 @@ fn error_message(code: Option<i32>, stderr: &str) -> String {
     }
 }
 
+/// `args` without its `--secret key=value` pairs, and those pairs: they go in the environment,
+/// because every user of the computer can read command lines.
+fn split_secrets(args: &[String]) -> (Vec<String>, std::collections::BTreeMap<String, String>) {
+    let (mut rest, mut secrets) = (Vec::new(), std::collections::BTreeMap::new());
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match (a.as_str(), it.as_slice().first().and_then(|v| v.split_once('='))) {
+            ("--secret", Some((k, v))) => {
+                secrets.insert(k.to_string(), v.to_string());
+                it.next();
+            }
+            _ => rest.push(a.clone()),
+        }
+    }
+    (rest, secrets)
+}
+
 fn run_with(bin: &Path, args: &[String]) -> Result<String> {
-    let out = std::process::Command::new(bin)
+    let (args, secrets) = split_secrets(args);
+    let mut cmd = std::process::Command::new(bin);
+    if !secrets.is_empty() {
+        cmd.env("CLOUDDROP_SECRETS", serde_json::to_string(&secrets)?);
+    }
+    let out = cmd
         .args(args)
         .stdin(Stdio::null())
         .output()
@@ -169,6 +191,16 @@ async fn login_with(bin: &Path, args: &[String], urls: async_channel::Sender<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn secrets_leave_the_command_line() {
+        let secrets = [("password".to_string(), "p=1".to_string())];
+        let a = setup_args("webdav", Path::new("/x"), "CloudDrop", &[("url".into(), "https://x".into())], &secrets);
+        let (rest, moved) = split_secrets(&a);
+        assert!(!rest.iter().any(|a| a.contains("p=1") || a == "--secret"), "{rest:?}");
+        assert!(rest.contains(&"url=https://x".to_string()));
+        assert_eq!(moved.into_iter().collect::<Vec<_>>(), secrets);
+    }
     use std::os::unix::fs::PermissionsExt;
 
     /// Tests that write a script and run it take turns: a script still open for writing in

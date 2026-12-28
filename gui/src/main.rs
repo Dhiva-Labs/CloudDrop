@@ -338,7 +338,8 @@ impl App {
             w.present();
             return;
         }
-        let ready = self.snap.borrow().as_ref().is_some_and(Snapshot::ready);
+        // Settings that can't be read are shown as such: the assistant would start over.
+        let ready = self.snap.borrow().as_ref().is_some_and(|s| s.ready() || s.config_error.is_some());
         if ready {
             self.show_window();
         } else {

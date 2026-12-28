@@ -5,6 +5,7 @@ use clouddrop::config::{self, Config};
 use clouddrop::connections::Connection;
 use clouddrop::db::{Db, Kind, State};
 use clouddrop::store::{LocalStore, PlainStore};
+use clouddrop::util::LocalMeta;
 use clouddrop::winstore::WinStore;
 use clouddrop::{control, daemon};
 use std::sync::Arc;
@@ -122,7 +123,17 @@ async fn run_connection(
     stop: watch::Receiver<bool>,
     rt: tokio::runtime::Handle,
 ) -> anyhow::Result<()> {
-    let _ = std::fs::create_dir_all(&cfg.sync_dir);
+    if !cfg.sync_dir.is_dir() {
+        // Made anew, a folder whose drive isn't connected would look like one emptied by hand.
+        if conn.db_path().exists() && conn.open_db()?.has_local_entries()? {
+            anyhow::bail!(
+                "{} is missing. Connect its drive, or create the folder again. Nothing was deleted from {}.",
+                cfg.sync_dir.display(),
+                cfg.provider.display_name()
+            );
+        }
+        std::fs::create_dir_all(&cfg.sync_dir)?;
+    }
     let remote = clouddrop::remote_in(&cfg, &conn.data, &conn.config);
     let link = match crate::cloud::Link::open(&conn, &cfg, remote.clone(), rt) {
         Ok(link) => Some(link),
@@ -152,10 +163,13 @@ async fn run_connection(
 /// Files uploaded before the folder became a sync root get Explorer's in-sync mark.
 fn mark_existing(db: &Db, cfg: &Config, store: &dyn LocalStore) {
     for e in db.subtree("").unwrap_or_default() {
+        let abs = cfg.sync_dir.join(&e.path);
         if e.state == State::Synced
             && let Some(id) = &e.drive_id
+            // Not one edited while the agent was stopped: that is not in the cloud yet.
+            && (e.kind == Kind::Dir || LocalMeta::read(&abs).ok() == e.local())
         {
-            store.synced(&cfg.sync_dir.join(&e.path), id, e.kind == Kind::Dir);
+            store.synced(&abs, id, e.kind == Kind::Dir);
         }
     }
 }

@@ -39,6 +39,7 @@ class EngineStatus {
     this.paused = false,
     this.rootId,
     this.configError,
+    this.engineError,
     this.provider,
     this.providerName,
     this.account,
@@ -83,6 +84,9 @@ class EngineStatus {
   /// `configured: false`.
   final String? configError;
 
+  /// Why the engine can't start, when it can't.
+  final String? engineError;
+
   /// The configured cloud's id (`gdrive`, `onedrive`, …); null before setup or from an engine
   /// that predates the field (Google Drive, then).
   final String? provider;
@@ -118,6 +122,7 @@ class EngineStatus {
       paused: j['paused'] == true,
       rootId: j['root_id'] as String?,
       configError: j['config_error'] as String?,
+      engineError: j['engine_error'] as String?,
       folder: j['folder'] as String?,
       driveFolder: j['drive_folder'] as String?,
       signedIn: j['signed_in'] == true,
@@ -417,9 +422,9 @@ class CliEngineApi implements EngineApi {
   }
 
   /// Runs an installation-wide command as is.
-  Future<ActionResult> _doAll(List<String> args) async {
+  Future<ActionResult> _doAll(List<String> args, {Map<String, String>? environment}) async {
     try {
-      final r = await runner.run(args);
+      final r = await runner.run(args, environment: environment);
       return ActionResult(r.ok, r.message);
     } on CliUnavailable catch (e) {
       return ActionResult(false, e.toString());
@@ -428,6 +433,26 @@ class CliEngineApi implements EngineApi {
 
   /// Runs a command on this connection.
   Future<ActionResult> _do(List<String> args) => _doAll(_on(args));
+
+  /// [_do] with many paths, in as many commands as Windows' command line limit (32767
+  /// characters, quotes included) asks for. Stops at the first that fails.
+  Future<ActionResult> _doPaths(String command, List<String> paths) async {
+    const most = 24000;
+    final said = <String>[];
+    var from = 0;
+    do {
+      var to = from;
+      for (var n = 0; to < paths.length; to++) {
+        n += paths[to].length + 3;
+        if (n > most && to > from) break;
+      }
+      final r = await _do([command, ...paths.sublist(from, to)]);
+      if (!r.ok) return r;
+      if (r.message.isNotEmpty) said.add(r.message);
+      from = to;
+    } while (from < paths.length);
+    return ActionResult(true, said.join(' '));
+  }
 
   @override
   Future<List<Connection>?> connections() async {
@@ -461,8 +486,8 @@ class CliEngineApi implements EngineApi {
       'connections',
       'add',
       name,
-      ..._setupArgs(folder, driveFolder, json, provider, settings, secrets),
-    ]),
+      ..._setupArgs(folder, driveFolder, json, provider, settings),
+    ], environment: _secretsEnv(secrets)),
   );
 
   @override
@@ -529,11 +554,14 @@ class CliEngineApi implements EngineApi {
     clientJsonPath,
     clientId,
     clientSecret,
-    (json) => _do([
-      'setup',
-      '--no-login',
-      ..._setupArgs(folder, driveFolder, json, provider, settings, secrets),
-    ]),
+    (json) => _doAll(
+      _on([
+        'setup',
+        '--no-login',
+        ..._setupArgs(folder, driveFolder, json, provider, settings),
+      ]),
+      environment: _secretsEnv(secrets),
+    ),
   );
 
   /// What `setup` and `connections add` take.
@@ -543,15 +571,17 @@ class CliEngineApi implements EngineApi {
     String? clientJsonPath,
     String? provider,
     Map<String, String> settings,
-    Map<String, String> secrets,
   ) => [
     '--folder=$folder',
     '--drive-folder=$driveFolder',
     if (clientJsonPath != null) '--client-json=$clientJsonPath',
     if (provider != null) '--provider=$provider',
     for (final e in settings.entries) ...['--set', '${e.key}=${e.value}'],
-    for (final e in secrets.entries) ...['--secret', '${e.key}=${e.value}'],
   ];
+
+  /// Secrets go in the environment: every user of the computer can see command lines.
+  Map<String, String>? _secretsEnv(Map<String, String> secrets) =>
+      secrets.isEmpty ? null : {'CLOUDDROP_SECRETS': jsonEncode(secrets)};
 
   /// Runs [body] with the Google key as a client JSON file: [clientJsonPath] as is, or a key
   /// given as [clientId]/[clientSecret] written to a temporary file (never on the command line).
@@ -597,13 +627,13 @@ class CliEngineApi implements EngineApi {
   Future<ActionResult> resetCloud() => _do(['reset-cloud', '--yes']);
 
   @override
-  Future<ActionResult> free(List<String> paths) => _do(['free', ...paths]);
+  Future<ActionResult> free(List<String> paths) => _doPaths('free', paths);
 
   @override
-  Future<ActionResult> restore(List<String> paths) => _do(['restore', ...paths]);
+  Future<ActionResult> restore(List<String> paths) => _doPaths('restore', paths);
 
   @override
-  Future<ActionResult> retry(List<String> paths) => _do(['retry', ...paths]);
+  Future<ActionResult> retry(List<String> paths) => _doPaths('retry', paths);
 
   @override
   Future<ActionResult> pause() => _do(['pause']);

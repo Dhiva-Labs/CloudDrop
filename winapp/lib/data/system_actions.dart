@@ -47,7 +47,9 @@ class DesktopSystemActions implements SystemActions {
   Future<void> reveal(String path) async {
     if (Platform.isWindows) {
       // `explorer /select,<path>` (explorer returns 1 even when it works).
-      await Process.run('explorer.exe', ['/select,', path]);
+      // By its full path: a bare name is looked for in the current folder too.
+      final windows = Platform.environment['SystemRoot'] ?? r'C:\Windows';
+      await Process.run(p.join(windows, 'explorer.exe'), ['/select,', path]);
       return;
     }
     final parent = FileSystemEntity.isDirectorySync(path) ? path : p.dirname(path);

@@ -669,8 +669,8 @@ impl SettingsPage {
         self.sign_out.set_visible(s.signed_in);
         self.service.set_subtitle(if s.daemon.is_some() { "Running" } else { "Not running" });
         if let Some(cfg) = &s.cfg {
-            self.folder.set_subtitle(&ui::pretty_path(&cfg.sync_dir));
-            self.drive.set_subtitle(&format!("{} → {}", p.root_label(), cfg.drive_folder));
+            self.folder.set_subtitle(&ui::esc(&ui::pretty_path(&cfg.sync_dir)));
+            self.drive.set_subtitle(&ui::esc(&format!("{} → {}", p.root_label(), cfg.drive_folder)));
             self.sync_space_saving(cfg);
             if !self.filled.get() {
                 self.filling.set(true);

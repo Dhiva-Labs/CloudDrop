@@ -8,9 +8,10 @@ use anyhow::{Result, bail};
 use clouddrop::config::Config;
 use clouddrop::connections::Connection as ConnectionInfo;
 use clouddrop::db::{Db, State};
-use clouddrop::jobs::{local_kind, proven};
+use clouddrop::jobs::{local_kind, placeholder_is_current, proven};
 use clouddrop::remote::Remote;
 use clouddrop::store::LocalStore;
+use clouddrop::util::LocalMeta;
 use clouddrop::winstore::{WinStore, is_sync_root};
 use cloud_filter::error::{CResult, CloudErrorKind};
 use cloud_filter::filter::{Request, SyncFilter, info, ticket};
@@ -180,8 +181,8 @@ pub fn forget_removed() {
         let kept = ConnectionInfo::named(&name)
             .ok()
             .filter(ConnectionInfo::exists)
-            .and_then(|c| c.load().ok())
-            .is_some_and(|cfg| same_folder(&cfg.sync_dir, &path));
+            // Settings that can't be read say nothing about the folder: leave it as it is.
+            .is_some_and(|c| c.load().map_or(true, |cfg| same_folder(&cfg.sync_dir, &path)));
         if kept {
             continue;
         }
@@ -263,6 +264,10 @@ impl Filter {
         if e.state != State::Synced || hash.kind != local_kind(caps) {
             return false;
         }
+        // An edit the engine hasn't seen yet is not in the cloud.
+        if LocalMeta::read(path).ok() != e.local() {
+            return false;
+        }
         let tmp_dir = self.data_dir.clone();
         let remote: &Remote = &self.remote;
         let check = async {
@@ -279,6 +284,20 @@ impl Filter {
                 false
             }
         }
+    }
+
+    /// The cloud file `id` still has the content the placeholder at `path` (of `size` bytes) was
+    /// made for ([`placeholder_is_current`]).
+    fn still_the_same(&self, path: &Path, id: &str, size: u64) -> CResult<bool> {
+        let meta = self.rt.block_on(self.remote.get(id)).map_err(|e| {
+            tracing::warn!("cannot look up {} in the cloud: {e}", path.display());
+            CloudErrorKind::NetworkUnavailable
+        })?;
+        let known = self
+            .rel(path)
+            .and_then(|r| Db::open(&self.db_path).ok()?.get(&r).ok()?)
+            .and_then(|e| e.content_hash());
+        Ok(placeholder_is_current(&meta, known.as_ref(), size))
     }
 
     /// The cloud id the database has for `path`. Where ids are paths, renaming a folder leaves
@@ -310,6 +329,13 @@ impl SyncFilter for Filter {
         let size = request.file_size();
         let range = info.required_file_range();
         let end = range.end.min(size);
+        if !self.still_the_same(&request.path(), &id, size)? {
+            tracing::warn!(
+                "{} was changed or deleted in the cloud, so it can't be opened from here: delete it in this folder, then choose Download in CloudDrop",
+                request.path().display()
+            );
+            return Err(CloudErrorKind::Unsuccessful);
+        }
         let mut pos = range.start - range.start % PAGE;
         while pos < end {
             let to = (pos + CHUNK).min(size);

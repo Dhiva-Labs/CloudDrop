@@ -115,6 +115,7 @@ impl Ops {
 
     pub fn toast_with_button(&self, text: &str, button: &str, on_click: impl Fn() + 'static) {
         let t = adw::Toast::new(text);
+        t.set_use_markup(false);
         t.set_timeout(8);
         t.set_button_label(Some(button));
         t.connect_button_clicked(move |_| on_click());

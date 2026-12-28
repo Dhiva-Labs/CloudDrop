@@ -337,7 +337,10 @@ enum Phase {
   paused('paused'),
   offline('offline'),
   needsSignIn('needs_sign_in'),
-  driveFolderMissing('drive_folder_missing');
+  driveFolderMissing('drive_folder_missing'),
+
+  /// The local folder is gone (an unplugged drive).
+  folderMissing('folder_missing');
 
   const Phase(this.wire);
   final String wire;
